@@ -878,6 +878,10 @@ def _anchored_home_targets(
             root = adapter_roots.get(env)
             if root:
                 targets.add(os.path.join(root, *_leaf_segments(under_root)))
+    # A named policy file is masked wherever its home leaf is, while it is a regular file.
+    for (leaf, _env), path in zip(_POLICY_FILE_ENVS, resolved.policy_files):
+        if path and leaf in kept and os.path.isfile(path):
+            targets.add(path)
     # kiro-cli's own rows follow ``KIRO_HOME``, as in the write gate's target set
     # (``_home_dir_targets_uncached``); none of them is on the read+write floor.
     if resolved.kiro_home:
@@ -1014,6 +1018,7 @@ from .paths_lists import (  # noqa: E402
     _KIRO_CLI_WRITE_TIER_LEAVES,
     _KIRO_PERMISSION_RULE_LEAVES,
     _MCP_REGISTRY_ROWS,
+    _POLICY_FILE_ENVS,
     _SENSITIVE_HOME_DIRS,
     _WRITE_PROTECTED_HOME_PATHS,
     MCP_REGISTRY_REMEDY,
