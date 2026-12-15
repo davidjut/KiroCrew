@@ -761,6 +761,9 @@ class TestThirdPartyCredentialsKeepTheirExistingTiering:
         pod_home = "/pods/x/os-home"
         monkeypatch.setenv("KIROCREW_POD", "1")
         monkeypatch.setenv("KIROCREW_OS_HOME", pod_home)
+        # A store a tool's own variable moves takes the same deny: pin the tier list alone.
+        for _rel, name, _leaf, _is_file in sandbox._MOVED_STORE_VARS:
+            monkeypatch.delenv(name, raising=False)
         profile = sandbox._build_seatbelt_profile(mode)
 
         prefix = '(deny file-write-unlink (subpath "'
