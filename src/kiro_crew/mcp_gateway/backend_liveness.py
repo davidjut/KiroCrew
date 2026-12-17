@@ -371,11 +371,12 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
       of ping freshness. Shared backends (kirocrew-core) host long tools
       like ``wait`` (60-1800s) and ``spawn_sub_agents``; recycling them on
       request age alone kills healthy-but-slow backends.
-    * ``"alive"``  -- everything else. A best-effort JSON-RPC ``ping`` is
-      written under the reserved :data:`HEARTBEAT_PING_ID`; the response is
-      swallowed in :meth:`_route_backend_line`. A failed ping write
-      (broken pipe) is itself a liveness failure and downgrades to
-      ``"gone"``.
+    * ``"alive"``  -- everything else. While a request is in flight a
+      best-effort JSON-RPC ``ping`` is written under the reserved
+      :data:`HEARTBEAT_PING_ID`; the response is swallowed in
+      :meth:`_route_backend_line`. A failed ping write (broken pipe) is
+      itself a liveness failure and downgrades to ``"gone"``. A backend
+      with nothing in flight is sent nothing.
     """
     # 1. Process already reaped by the OS.
     if self.process.returncode is not None:
@@ -489,7 +490,12 @@ async def _heartbeat_once(self: Backend, now: float) -> str:
     if self._warned_slow_ids:
         self._warned_slow_ids &= set(self._pending_requests.keys())
 
-    # 4. Alive: probe with a reserved-id ping.
+    # 4. Alive: probe with a reserved-id ping, only while a request is in
+    # flight (the wedge rule above reads the reply only then). An idle backend
+    # gets no traffic: a server that answers an expired sign-in by starting a
+    # new one would otherwise do it on every sweep.
+    if not self._pending_requests:
+        return "alive"
     try:
         await _write_json_line(
             self.stdin,
