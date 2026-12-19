@@ -14,9 +14,17 @@ sent as its bare url runs here instead, on a KAS engine process of its own:
 2. The session reports the server. Connected means the vault already holds a
    working sign-in, or the server needs none: the row is ``granted``.
 3. A server that needs authorization is sent ``_kiro/mcp/resetServer`` with
-   ``startOAuth``. Its consent URL arrives as ``_kiro/openExternalUrl`` and runs
-   the discovery step and credential gate a kiro-cli URL runs before the row
-   shows it.
+   ``startOAuth``, and so is one whose saved tokens failed. Saved tokens whose
+   server reports no state within ``_SAVED_SIGN_IN_SETTLE_SECONDS`` are removed
+   from the vault first and the engine started again without them, because its
+   sign-in would wait on the connect that may still be refreshing them, even
+   when that connect would have succeeded later; a row cancelled or replaced by
+   then keeps them and its flow ends, and once either of the url's tokens
+   entries was written or removed meanwhile none is removed, the engine started
+   again on what the vault holds; the engine's own rewrite of its client
+   registration does not stop the removal. The consent URL arrives as
+   ``_kiro/openExternalUrl`` and runs the discovery step and credential gate a
+   kiro-cli URL runs before the row shows it.
 4. The process is held while the user consents: the engine's callback listener
    and its PKCE verifier live in it. The row turns ``granted`` once the vault holds
    the server's ``tokens`` entry from this sign-in, and ``expired`` when the engine
@@ -61,6 +69,10 @@ _SETTLE_SECONDS = 0.5
 _SESSION_DESTROY_TIMEOUT_SECONDS = 3.0
 #: The report buckets that end the wait for the server's first state.
 _REPORTED_STATES = ("ready", "awaiting_auth", "failed")
+#: How long a server with saved tokens may report none of ``_REPORTED_STATES``
+#: before the sign-in starts anyway: a refresh the token endpoint never answers
+#: holds it connecting for minutes, past the row's wait for an approval link.
+_SAVED_SIGN_IN_SETTLE_SECONDS = 20.0
 #: ``kasChatSignIn`` on an MCP Servers row (:func:`kas_sign_in_routes`): a sign-in
 #: made from the row runs on kiro-cli, so a KAS chat signs in from the chat.
 KAS_CHAT_SIGN_IN_CHAT = "chat"
@@ -215,7 +227,7 @@ def kas_sign_in_entry(slug: str, pinned: dict[str, Any] | None = None) -> dict[s
     return entry
 
 
-def forget_kas_sign_in(mcp_url: str) -> bool | None:
+def forget_kas_sign_in(mcp_url: str, revision: str | None = None) -> bool | None:
     """Delete the engine's saved sign-in for *mcp_url* from the grant vault. Blocking.
 
     Removes the ``tokens`` and client registration entries, as a kiro-cli Disconnect unlinks
@@ -223,7 +235,13 @@ def forget_kas_sign_in(mcp_url: str) -> bool | None:
     ``tokens`` entry is left. ``False``: none was stored. ``None``: one may still be
     there, because a vault directory is a link (refused, as the engine's store
     refuses it), the vault cannot be read, or the write failed. Entry names are
-    compared; no value is read or logged.
+    compared; no value is decrypted or logged.
+
+    With *revision* (``mcp_grant_kas.kas_sign_in_revision``, over the tokens
+    entries only), only while the entries the removal is written on still give
+    it, read under the store lock that write holds; otherwise nothing is removed
+    and the answer is ``False``. The engine's own rewrite of its client
+    registration leaves the revision as it was, so it does not stop the removal.
     """
     if not mcp_url.isascii():
         return None
@@ -243,6 +261,21 @@ def forget_kas_sign_in(mcp_url: str) -> bool | None:
 
     vault = SecretVault(root)
     try:
+        if revision is not None:
+            removed: list[str] = []
+
+            def _unless_replaced(entries: dict[str, Any]) -> dict[str, Any]:
+                # Read under the lock this write holds: no sign-in stored after
+                # the check can be removed by it.
+                if mcp_grant_kas.kas_sign_in_revision(mcp_url, entries) != revision:
+                    return entries
+                saved = mcp_grant_kas.kas_saved_sign_in_names(mcp_url)
+                removed.extend(name for name in saved if name in entries)
+                return {k: v for k, v in entries.items() if k not in saved}
+
+            # The vault's own check-and-delete covers one entry; a sign-in is several.
+            vault._write_store(_unless_replaced)  # noqa: SLF001
+            return bool(removed)
         names = set(vault.list_names())
         stored = [name for name in mcp_grant_kas.kas_saved_sign_in_names(mcp_url) if name in names]
         for name in stored:
@@ -363,6 +396,24 @@ async def _first_server_state(process: _KasMintProcess, alias: str) -> str:
         if not process.is_process_alive():  # pid-owner-ok: the mint owns this engine
             raise _KasMintFailed("mint_process_gone")
         await process.settle()
+
+
+async def _settled_state(process: _KasMintProcess, alias: str, saved: bool) -> str:
+    """*alias*'s first state, or ``""`` when *saved* and it reports none in the bound.
+
+    *saved*: the vault held its tokens as the engine started. Without them, a
+    server that never settles raises at the mint's deadline.
+    """
+    deadline = _mint._MINT_READY_TIMEOUT_SECONDS
+    try:
+        return await asyncio.wait_for(
+            _first_server_state(process, alias),
+            timeout=min(deadline, _SAVED_SIGN_IN_SETTLE_SECONDS) if saved else deadline,
+        )
+    except TimeoutError:
+        if not saved:
+            raise
+        return ""
 
 
 async def _consent_url(process: _KasMintProcess, alias: str) -> str:
@@ -497,10 +548,35 @@ async def mint_on_kas(slug: str, mcp_url: str, token: str, entry: dict[str, Any]
         process: _KasMintProcess | None = None
         for attempt in range(_mint._MINT_URL_REJECTION_ATTEMPTS):
             oauth_url = ""
+            # The tokens entries this engine starts on, read first: the removal
+            # below removes none once either changed, whatever the client entries do.
+            revision = await asyncio.to_thread(mcp_grant_kas.kas_sign_in_revision, grant_url)
             process = await _start_process(slug, entry, holdings)
-            state = await asyncio.wait_for(
-                _first_server_state(process, alias), timeout=_mint._MINT_READY_TIMEOUT_SECONDS
-            )
+            state = await _settled_state(process, alias, revision is not None)
+            if not state:
+                # The engine's sign-in would join the connect still waiting on the
+                # saved tokens' refresh, so they are dropped and a fresh process
+                # starts on none, or on what the vault holds if they changed.
+                await _mint._dispose_mint(holdings)
+                holdings = {}
+                async with _mint._mints_lock:
+                    current = _mint._mints.get(slug, {}).get("token") == token
+                if not current:
+                    # Cancelled or replaced by a newer Connect: the saved sign-in is
+                    # every KAS chat's, and only the row's own flow may drop it.
+                    await asyncio.to_thread(
+                        _mint._log_mint_outcome, slug, "ok", "reason=superseded"
+                    )
+                    return
+                # False: nothing removed, as when an earlier flow, a Disconnect, the
+                # engine or a newer sign-in wrote or removed a tokens entry since the read.
+                if await asyncio.to_thread(forget_kas_sign_in, grant_url, revision) is None:
+                    raise _KasMintFailed("mint_server_failed")
+                process = await _start_process(slug, entry, holdings)
+                state = await asyncio.wait_for(
+                    _first_server_state(process, alias),
+                    timeout=_mint._MINT_READY_TIMEOUT_SECONDS,
+                )
             if state == "ready":
                 break
             tokens_before = await asyncio.to_thread(mcp_grant_kas.kas_grant_presence, grant_url)

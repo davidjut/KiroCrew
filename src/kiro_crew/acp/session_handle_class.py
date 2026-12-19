@@ -860,8 +860,9 @@ class AcpSessionHandle:
         # an error that reads as a missing or refused credential (not an OAuth
         # authorization failure, which the sign-in above handles) or a start
         # timeout, or that this session never saw start, or whose call found
-        # the connection gone, and how many times each was
-        # re-attempted. Both bounded by ``BUCKET_CAP`` names.
+        # the connection gone, and how many re-attempts each has used (a connect
+        # gives one back to a server that used them all). Both bounded by
+        # ``BUCKET_CAP`` names.
         # See kiro_crew.acp.mcp_reattempt.
         self._mcp_reattempt_waiting: set[str] = set()
         self._mcp_reattempt_counts: dict[str, int] = {}
@@ -872,11 +873,25 @@ class AcpSessionHandle:
         # Waiting servers a call found disconnected, until their reset starts:
         # KAS still lists them ``connected``, which must not end the wait.
         self._mcp_reattempt_dropped: set[str] = set()
-        # Failed servers whose error is the SSE fallback's non-200 answer, each
-        # probed once for whether it wants a sign-in (``_probe_mcp_sign_in``), at most
-        # ``BUCKET_CAP`` names; those whose probe said so and that have not
-        # connected since; and those that connected or were disabled this session,
-        # whose probe answer is spent.
+        # Servers sent a re-attempt that dropped their probe or spent mark and
+        # that no status entry has since listed in a state other than ``failed``:
+        # a ``failed`` entry is then read as the one it replaces. A re-attempt
+        # that dropped neither may follow a ``connecting`` entry: it marks nothing.
+        self._mcp_reattempt_unacted: set[str] = set()
+        # Servers this turn's start held from a re-attempt for their probe's
+        # answer, dropped as that answer sends it; cleared at each turn start.
+        self._mcp_reattempt_held: set[str] = set()
+        # Failed servers whose error is the SSE fallback's non-200 answer, a start
+        # timeout or a credential failure, each probed for whether it wants a
+        # sign-in (``_probe_mcp_sign_in``), at most ``BUCKET_CAP`` names: once, or
+        # for the last two once per failure not listed before the host acted on
+        # a re-attempt that dropped their probe or spent mark (re-listed after a
+        # snapshot left them out, probed as a first failure unless spent), their probe dropped
+        # once a re-attempt is sent or a snapshot shows them ``connecting``; those
+        # whose probe said so (for the last two, once a message named them after
+        # a re-attempt failed too) and that have not connected since; and those
+        # that connected or were disabled with no re-attempt sent since, whose
+        # probe answer is spent, at most ``BUCKET_CAP`` names.
         self._mcp_sign_in_probes: dict[str, asyncio.Task[bool]] = {}
         self._mcp_sign_in_probed: set[str] = set()
         self._mcp_sign_in_spent: set[str] = set()

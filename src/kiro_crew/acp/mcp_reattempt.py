@@ -8,11 +8,12 @@ again on its own, so its tools stay missing for the whole session.
 
 On a host that takes ``_kiro/mcp/resetServer`` (KAS), Crew asks the engine to
 connect the server again at a turn start, at most :data:`MAX_ATTEMPTS` times per
-server per session. Two readings decide which failures qualify:
-:func:`is_recoverable_auth_failure`, an error that reads as a missing or rejected
-credential, which a later credential can cure; and :func:`is_start_timeout_failure`,
-a start that ran out of time (a slow credential or cache warm-up), which a later
-attempt can finish. A failure the session never saw start qualifies too, whatever
+server per session, plus once after each connect that found them all used. Two
+readings decide which failures qualify: :func:`is_recoverable_auth_failure`, an
+error that reads as a missing or rejected credential, which a later credential can
+cure; and :func:`is_start_timeout_failure`, a start that ran out of time (a slow
+credential or cache warm-up), which a later attempt can finish. A failure the
+session never saw start qualifies too, whatever
 its error: KAS keeps one binding per identical declaration and hands a later session
 the one that already failed, and a launcher entry is the same declaration in every
 chat of its agent (``kas_env_launch.SHARED_SESSION``), so nothing started it for this
@@ -35,7 +36,21 @@ same turn-start re-attempt, from the same per-server budget.
 
 :func:`is_sse_fallback_failure` reads the one failure KAS reports for a remote OAuth
 server it holds no grant for, the error its legacy SSE fallback gets back; the
-KAS sign-in probe (``session_handle_mcp._probe_mcp_sign_in``) runs only on it.
+KAS sign-in probe (``session_handle_mcp._probe_mcp_sign_in``) runs on it. A remote
+server re-attempted for a start timeout or a credential failure is probed too, and
+again each time it fails after a status snapshot showed it ``connecting``, or after
+a re-attempt of it was sent; when that re-attempt dropped its probe or its spent
+mark, only once a snapshot then listed it in a state other than ``failed`` (an
+earlier ``failed`` entry is read as the one that re-attempt replaces). Once it
+connects or is disabled its answer is spent, and it is not probed again until a
+re-attempt of it is sent. A server a snapshot left out and a later one lists
+``failed`` is probed as a first failure either way, unless its answer is spent.
+Its answer counts only once a user message names that server
+after a re-attempt of it failed too: a saved sign-in whose refresh hangs fails as a
+start timeout on every re-attempt, and only signing in again replaces it. A turn
+start whose message names such a server while that probe runs holds its re-attempt
+for the answer, and an answer that does not take it for a sign-in sends it while
+that turn still reads.
 
 :func:`sandbox_refusal_hint` reads one failure no re-attempt can cure: the engine
 refusing, under an organization's sandbox rule, every server it would start

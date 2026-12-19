@@ -148,6 +148,47 @@ async def test_the_fingerprint_names_this_sign_in_and_changes_with_a_new_one(
     assert mcp_grant_kas.kas_grant_fingerprint("https://other.example/mcp", store_root=root) is None
 
 
+@pytest.mark.asyncio
+async def test_the_sign_in_revision_follows_the_tokens_entries_not_the_registrations(
+    tmp_path, monkeypatch
+):
+    """The row's "is it the sign-in it started on" read: either tokens entry, no client one."""
+    root = mcp_grant_kas.grant_store_root(tmp_path)
+    digest = mcp_grant_kas.kas_connection_hash(_FIGMA)
+    store = kss.McpGrantStore(tmp_path)
+    clients = [f"kiro.mcp.{digest}.{kind}" for kind in ("client", "kiro-path-client")]
+    for name in clients:
+        await store.store(name, "{}")
+    assert mcp_grant_kas.kas_sign_in_revision(_FIGMA, store_root=root) is None
+    await store.store(f"kiro.mcp.{digest}.tokens", "{}")
+    await store.store(f"kiro.mcp.{digest}.kiro-path-tokens", "{}")
+    seen = [mcp_grant_kas.kas_sign_in_revision(_FIGMA, store_root=root)]
+    fingerprint = mcp_grant_kas.kas_grant_fingerprint(_FIGMA, store_root=root)
+    await store.store(f"kiro.mcp.{digest}.kiro-path-tokens", "{}")
+    seen.append(mcp_grant_kas.kas_sign_in_revision(_FIGMA, store_root=root))
+    path_fingerprint = mcp_grant_kas.kas_grant_fingerprint(_FIGMA, store_root=root)
+    await store.store(f"kiro.mcp.{digest}.tokens", "{}")
+    seen.append(mcp_grant_kas.kas_sign_in_revision(_FIGMA, store_root=root))
+    for name in clients:
+        # The engine registers again as it starts: still the same sign-in.
+        await store.store(name, "{}")
+
+    def _refuse(*a: object, **kw: object) -> Any:
+        raise AssertionError("the revision touched the vault key")
+
+    monkeypatch.setattr(SecretVault, "_get_or_create_key", _refuse)
+    monkeypatch.setattr(SecretVault, "_decrypt_entry", _refuse)
+    registered = mcp_grant_kas.kas_sign_in_revision(_FIGMA, store_root=root)
+    entries = SecretVault(root)._load_entries()  # noqa: SLF001
+
+    assert all(isinstance(revision, str) for revision in seen)
+    assert len(set(seen)) == 3
+    assert registered == seen[-1]
+    assert path_fingerprint == fingerprint
+    assert mcp_grant_kas.kas_sign_in_revision(_FIGMA, entries) == seen[-1]
+    assert mcp_grant_kas.kas_sign_in_revision("https://other.example/mcp", entries) is None
+
+
 def test_no_vault_yet_is_a_definite_absence(tmp_path):
     root = mcp_grant_kas.grant_store_root(tmp_path)
     assert mcp_grant_kas.kas_grant_presence(_FIGMA, store_root=root) is False

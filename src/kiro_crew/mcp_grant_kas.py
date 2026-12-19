@@ -47,6 +47,7 @@ import asyncio
 import hashlib
 import logging
 import threading
+from collections.abc import Mapping
 from pathlib import Path
 
 from kiro_crew import hooks as _hooks
@@ -167,8 +168,8 @@ def kas_saved_sign_in_names(mcp_url: str) -> tuple[str, ...]:
 def _vault_entries(mcp_url: str, store_root: Path | None) -> dict[str, object] | None:
     """The grant vault's entry map, ``{}`` with no vault yet, ``None`` when unknowable.
 
-    The shared read of :func:`kas_grant_presence` and :func:`kas_grant_fingerprint`;
-    see the former for what counts as unknowable. Never opens the key file.
+    The shared read of :func:`kas_grant_presence`, :func:`kas_grant_fingerprint` and
+    :func:`kas_sign_in_revision`; see the first for what counts as unknowable. Never opens the key file.
     """
     if not mcp_url.isascii():
         return None
@@ -226,6 +227,32 @@ def kas_grant_fingerprint(mcp_url: str, *, store_root: Path | None = None) -> st
         if isinstance(entry, dict):
             return entry_revision(entry)
     return None
+
+
+def kas_sign_in_revision(
+    mcp_url: str, entries: Mapping[str, object] | None = None, *, store_root: Path | None = None
+) -> str | None:
+    """A digest naming the saved sign-in for *mcp_url*, ``None`` with no tokens entry.
+
+    Over the name and :func:`~kiro_crew.secrets.vault.entry_revision` of each
+    :func:`kas_tokens_entry_names` entry present, so a write or removal of either
+    reads as a new value, where :func:`kas_grant_fingerprint` names the first one
+    only. The client registrations are left out: the engine rewrites its own as
+    it starts, and a sign-in always writes a tokens entry. Read from *entries*, a
+    vault entry map, or else from the vault, ``None`` also on anything
+    :func:`kas_grant_presence` cannot answer. Nothing is decrypted and the key
+    file is never opened. Blocking when it reads the vault.
+    """
+    if entries is None:
+        entries = _vault_entries(mcp_url, store_root) or {}
+    present = [
+        f"{name}={entry_revision(entry)}"
+        for name in kas_tokens_entry_names(mcp_url)
+        if isinstance(entry := entries.get(name), dict)
+    ]
+    if not present:
+        return None
+    return hashlib.sha256("|".join(present).encode("utf-8")).hexdigest()[:16]
 
 
 async def forget_kas_grant(mcp_url: str, *, store_root: Path | None = None) -> None:
