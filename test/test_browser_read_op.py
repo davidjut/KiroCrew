@@ -1,4 +1,4 @@
-"""The ``browser`` tool's ``read`` op: the page's content as text.
+"""The ``browser`` tool's ``read`` op: the page's content as text or HTML.
 
 The handler (``browser_harness.ops._read``) runs against the scripted page of
 ``test_browser_harness_ops``; the shim's rendering (``mcp_tools.browser``) is
@@ -23,8 +23,9 @@ from kiro_crew.context_assembly.markers import (
     UNTRUSTED_BROWSER_PAGE_FENCE_OPEN,
 )
 from kiro_crew.mcp_tools import browser as shim
-from kiro_crew.security import redaction_switch
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.security import redact_credentials, redaction_switch
+from kiro_crew.security.redaction import CREDENTIAL_REDACTION_TAGS, REDACTION_UNAVAILABLE_TAG
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 
 @pytest.fixture
@@ -77,6 +78,7 @@ def test_read_asks_the_walker_in_its_isolated_world_with_only_the_ref(
     assert seen == ["e7"]
     (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
     assert expr == ops.WALKER_SOURCE + '.read("e7")'
+    assert "function readHtml(" not in expr, "the html half rides only on an html read"
     assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
 
 
@@ -124,12 +126,130 @@ def test_a_cross_origin_frame_ref_is_refused(fake: FakeBrowser) -> None:
     assert "read" not in fake.page_methods()
 
 
-@pytest.mark.parametrize("fmt", ["html", "markdown", "", 1, None])
+@pytest.mark.parametrize("fmt", ["markdown", "HTML", "", 1, None])
 def test_an_unknown_format_is_refused_bad_format(fake: FakeBrowser, fmt: Any) -> None:
     out = run(ops.run_op("read", {"format": fmt}, fake.ctx()))
     assert out["code"] == "bad_format"
-    assert out["ok"] is False and "only text is supported" in out["error"]
+    assert out["ok"] is False and "format must be one of: text, html" in out["error"]
     assert "read" not in fake.page_methods()
+
+
+def test_html_asks_the_walker_for_html_in_its_isolated_world(fake: FakeBrowser) -> None:
+    seen: list[Any] = []
+
+    def answer(ref: Any, fmt: Any) -> dict[str, Any]:
+        seen.append((ref, fmt))
+        return _page("<html><body>x</body></html>")
+
+    fake.page["read"] = answer
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["ok"] is True and out["format"] == "html"
+    assert out["content"] == "<html><body>x</body></html>"
+    assert seen == [("e7", "html")]
+    (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
+    assert expr == ops.WALKER_HTML_SOURCE + '.read("e7", "html")'
+    assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
+
+
+def test_html_says_it_is_the_light_dom_and_counts_the_frames_left_out(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<p>x</p>", skippedFrames=3, deepRoots=2)
+    out = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM of the top document only: shadow roots and frame "
+        "documents are not in it (3 frame(s) left out); format text reads open shadow roots and same-origin frames"
+    )
+    assert "Browser read (html) of https://docs.example/a" in shim._read_text(out)
+
+
+def test_html_under_a_ref_names_the_document_holding_it_not_the_top_one(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<a>x</a>", skippedFrames=0)
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM under ref of the document holding it, a same-origin "
+        "frame's when ref is in one: shadow roots and other frame documents are not in "
+        "it (0 frame(s) left out); format text reads open shadow roots and same-origin frames"
+    )
+
+
+def test_html_is_redacted_whole_and_paged_like_text(fake: FakeBrowser, redaction_on: None) -> None:
+    key = github_classic(seed=23)
+    full = '<p data-x="' + "a" * (ops.READ_CONTENT_CAP - 20) + '">' + key + " </p><p>tail</p>"
+    fake.page["read"] = lambda ref, fmt: _page(full)
+    first = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    rest = run(ops.run_op("read", {"format": "html", "offset": first["next_offset"]}, fake.ctx()))
+    joined = first["content"] + rest["content"]
+    assert key not in joined and key[4:20] not in joined
+    assert joined.endswith("</p><p>tail</p>") and first["total"] == len(joined)
+    assert first["digest"] == rest["digest"]
+
+
+def test_html_masks_a_credential_whose_header_or_value_its_tags_split(
+    fake: FakeBrowser, redaction_on: None
+) -> None:
+    token = synth(24, seed=7)
+    tag = CREDENTIAL_REDACTION_TAGS[0]
+    # Highlighted pieces: only the text read, one run, shows the redactor the header.
+    head = '<pre>Authorization: <span class="k">Bearer</span> '
+    blocks = "<div>Authorization: Bearer</div><div>"
+    code = "<code>Authorization: Bearer</code><br><code><span>"
+    center = "<center>Authorization: Bearer</center><center>"
+    cells = "<td>Authorization:</td><td>Bearer</td><td>"
+    pretty = "<div>\n  Authorization: Bearer\n  </div>\n  <div>\n    "
+    spacer = "<div>Authorization: Bearer</div>\n  <span> </span>\n  <div>"
+    # A foreign element named like a raw-text one, which the walker empties.
+    svg = "<svg><plaintext></plaintext></svg>" + head
+    cases = [
+        (head + '<span class="s">' + token + "</span></pre>", head + '<span class="s">' + tag),
+        (head + "<span>" + token[:12] + "</span><span>" + token[12:], head + "<span>" + tag),
+        # Blocks with no white space between them: the text read draws a line break.
+        (blocks + token + "</div>", blocks + tag + "</div>"),
+        (blocks + token[:12] + "<wbr>" + token[12:] + "</div>", blocks + tag + "<wbr></div>"),
+        (code + token[:5] + "</span><span>" + token[5:], code + tag + "</span><span>"),
+        (center + token[:12] + "<wbr>" + token[12:] + "</center>", center + tag + "<wbr></center>"),
+        (svg + "<span>" + token[:12] + "</span><span>" + token[12:], svg + "<span>" + tag),
+        # Cells of one row: the text read draws a tab between them.
+        (cells + token[:12] + "<b>" + token[12:] + "</b></td>", cells + tag + "<b></b></td>"),
+        # White space at a line's start or end, inline tags in it or not: none is drawn.
+        (pretty + token + "\n  </div>", pretty + tag),
+        (spacer + token + "</div>", spacer + tag),
+        # A character reference parts the scheme from the token in the markup only.
+        (
+            "<pre>Authorization: Bearer&nbsp;<span>" + token,
+            "<pre>Authorization: Bearer&nbsp;<span>" + tag,
+        ),
+        # Source line breaks the browser draws as one space.
+        (
+            "<p>\n  Authorization:\n  Bearer " + token + "\n</p>",
+            "<p>\n  Authorization:\n  Bearer " + tag,
+        ),
+    ]
+    for drawn in ("Authorization: Bearer " + token, "Authorization: Bearer\n" + token):
+        assert token not in redact_credentials(drawn)[0]
+    for markup, masked in cases:
+        assert redact_credentials(markup)[0] == markup
+        fake.page["read"] = lambda ref, fmt, markup=markup: _page(markup)
+        content = run(ops.run_op("read", {"format": "html"}, fake.ctx()))["content"]
+        assert token[:5] not in content and token[12:] not in content
+        assert content.startswith(masked), content
+
+
+def test_html_gives_a_stretch_the_redactor_will_not_read_its_tag_in_place(
+    fake: FakeBrowser, redaction_on: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.browser_harness import html_redaction
+
+    def unread(text: str) -> tuple[list[tuple[int, int, str]], list[str], dict]:
+        return ([(0, len(text), REDACTION_UNAVAILABLE_TAG)] if "UNREAD" in text else []), [], {}
+
+    monkeypatch.setattr(html_redaction, "_credential_redaction_plan", unread)
+    markup = "<p>UN<b>READ</b> one</p><p>two</p>"
+    fake.page["read"] = lambda ref, fmt: _page(markup)
+    content = run(ops.run_op("read", {"format": "html"}, fake.ctx()))["content"]
+    assert content == "<p>" + REDACTION_UNAVAILABLE_TAG + "<b></b></p><p></p>"
 
 
 @pytest.mark.parametrize("offset", [-1, 1.5, "10", True])
