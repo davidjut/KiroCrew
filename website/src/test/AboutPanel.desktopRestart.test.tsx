@@ -31,15 +31,17 @@ const BASE_INFO = {
 
 type Win = { updateAPI?: unknown; gatewayRestartAPI?: unknown }
 
-/** `census` is what `GET /api/restart` answers; every other request gets `{}`. */
-function stubFetch(census: Record<string, unknown> = { ok: true, busy: 0 }) {
+/** `census` is what `GET /api/restart` answers, with `censusStatus`; every other request gets `{}`. */
+function stubFetch(census: Record<string, unknown> = { ok: true, busy: 0 }, censusStatus = 200) {
   const posts: string[] = []
   vi.stubGlobal('fetch', vi.fn(async (input: unknown, init?: RequestInit) => {
     if (init?.method === 'POST') posts.push(String(input))
-    const body = String(input) === '/api/restart' && !init?.method ? census : {}
+    const isCensus = String(input) === '/api/restart' && !init?.method
+    const body = isCensus ? census : {}
+    const status = isCensus ? censusStatus : 200
     return {
-      ok: true,
-      status: 200,
+      ok: status >= 200 && status < 300,
+      status,
       json: async () => body,
       text: async () => JSON.stringify(body),
       headers: new Headers({ 'content-type': 'application/json' }),
@@ -198,6 +200,22 @@ describe('desktop About: Restart gateway', () => {
       cleanup()
       vi.unstubAllGlobals()
     }
+  })
+
+  it('shows the gateway refusal while a worktree removal runs, and the app stops nothing', async () => {
+    const error = 'Cannot restart: a worktree removal is in progress. Restart again once it has finished.'
+    const posts = stubFetch({ ok: false, code: 'removal_in_progress', error }, 409)
+    const bridge = bridgeAnswering(true)
+    mountDesktop({ bridge })
+    await screen.findByTestId('desktop-gateway-restart-row')
+    fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+    fireEvent.click(screen.getByTestId('gateway-restart-desktop'))
+
+    const notice = await screen.findByTestId('desktop-gateway-restart-error')
+    expect(notice.textContent).toContain(error)
+    expect(bridge.restart).not.toHaveBeenCalled()
+    expect((screen.getByTestId('gateway-restart-desktop') as HTMLButtonElement).disabled).toBe(false)
+    expect(posts.some(url => url.includes('/api/restart'))).toBe(false)
   })
 
   it('offers nothing for a gateway this app does not run (adopted gateway, remote crew, no bridge)', async () => {

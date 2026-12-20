@@ -53,9 +53,10 @@ function harness({
     setLivenessMonitor: (value) => { state.monitor = value; },
     setRestartingGateway: (value) => { state.restarting = value; events.push(`restarting:${value}`); },
     setGatewayStartFailure: (value) => { state.startFailure = value; },
-    stopGatewayGracefully: async () => {
+    stopGatewayGracefully: async (options) => {
       // The child's exit must be read as intended while the stop runs.
       events.push(`stop:restarting=${state.restarting}`);
+      state.stopOptions = options;
       state.child = null;
       if (failures.stop) throw failures.stop;
     },
@@ -117,6 +118,8 @@ test("stops the child with liveness disarmed, then respawns and reconnects to th
   ]);
   assert.equal(h.state.monitor, null);
   assert.equal(h.state.startFailure, null, "the stopped child's exit is not this launch's failure");
+  // A planned restart, so the gateway records the chats it cuts for the new process to resume.
+  assert.deepEqual(h.state.stopOptions, { restart: true });
 });
 
 test("a page on another origin is not carried into the reconnect", async () => {

@@ -1304,7 +1304,9 @@ take the hold in `cli.main` after argument parsing.
   cancel (no error shown). The desktop app's own restart, which stops and
   respawns the gateway instead of calling `POST /api/restart`, asks the same
   dialog first through `confirmRestartIfWorkRunning` (`GET /api/restart`; a read
-  that fails asks nothing, as the POST restarts on an unreadable census). `applyUpdate` posts `{when: "next-start"}` and never
+  that fails asks nothing, as the POST restarts on an unreadable census, while the
+  gateway's `409 removal_in_progress` or `409 cutover_in_progress` is thrown, so the
+  app stops nothing). `applyUpdate` posts `{when: "next-start"}` and never
   confirms. Slack `/kirocrew restart`, `!restart` and the CLI `kirocrew restart`
   are explicit commands the person types: they stay, and they apply an armed update
   the same way (the boot after their restart).

@@ -16903,7 +16903,12 @@ the session, the desktop app's Restart and its switch to a remote crew all go on
 ends the gateway with a signal when the route does not accept, on Windows a forced tree
 kill that skips the shutdown's flush, so a refusal there would save nothing. A caller
 that must not cut the work asks `held_off` first, as the commands above and the desktop
-app's own restart from its fallback page do. Not held either: the desktop app's pinned
+app's own restart from its fallback page do. A dashboard restart through the desktop app
+(Settings → About's row, and in the app every `api.restartGateway` that does not keep its
+tab) asks too: before it calls the app it reads `GET /api/restart`, which answers the
+same `refusal(committed=False)` work as `409 removal_in_progress` or
+`409 cutover_in_progress` with a denied `update.restart` row, and the page shows the
+gateway's sentence and the app stops nothing. Not held either: the desktop app's pinned
 stop (`kirocrew stop --expect-pid`, a pidfd SIGTERM) and the service manager's stop or
 restart.
 

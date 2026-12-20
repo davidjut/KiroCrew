@@ -5,7 +5,9 @@
  */
 
 import type { UpdateCheckResult } from '../../types'
+import { ApiError } from '../apiError'
 import { askAppConfirm } from '../../lib/appConfirm'
+import { desktopGatewayRestartAvailable, restartGatewayThroughDesktopApp } from '../../lib/desktopGatewayRestart'
 import { clearGatewayRestart, noteGatewayRestart } from '../../lib/gatewayRestart'
 import { i18nT } from '../../i18n/t'
 import { asWorkInFlight, WorkConfirmDeclined, workInFlightNotice, type WorkInFlight } from '../../utils/workInFlight'
@@ -36,8 +38,18 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * a network failure after a 200 as the expected path rather than an error.
    * `keepTab`: the caller waits through the restart in this tab, so its
    * `restarting` step arms no reload latch (a changed bundle still reloads).
+   *
+   * In the desktop app, on a gateway the app runs, the app restarts it instead
+   * (`restartGatewayThroughDesktopApp`): a new process, so a new pid and none of the old
+   * process's memory or threads. `POST /api/restart` replaces the process image
+   * in place with `execv`, which keeps the pid and its start time, and the app's
+   * supervisor cannot follow it (`DesktopGatewayRestartRow`). A `keepTab` caller
+   * keeps the in-place restart: the app's restart replaces this page.
    */
   const restartGateway = async ({ keepTab = false }: { keepTab?: boolean } = {}) => {
+    if (!keepTab && (await desktopGatewayRestartAvailable())) {
+      return restartGatewayThroughDesktopApp(confirmRestartIfWorkRunning)
+    }
     // Noted before asking: the socket can drop before this call answers.
     noteGatewayRestart(Date.now(), { keepTab })
     try {
@@ -65,10 +77,19 @@ export function createUpdatesEndpoints({ get, post, del, j, jfetch: fetch }: Cli
    * running and restarts nothing. Resolves when nothing is, or the person
    * confirms; a "no" throws `WorkConfirmDeclined`. A read that fails asks
    * nothing, as the POST restarts when its census cannot be read: the restart
-   * is the person's own act, and the gateway may be what is broken.
+   * is the person's own act, and the gateway may be what is broken. A refusal
+   * is an answer, not a failed read: while a worktree removal or a cutover runs
+   * the gateway answers 409 (`removal_in_progress`, `cutover_in_progress`), and
+   * that `ApiError` is thrown, so the app's stop never cuts that work.
    */
   const confirmRestartIfWorkRunning = async (): Promise<void> => {
-    const work = asWorkInFlight(await get('/api/restart').then(j).catch(() => null))
+    let census: unknown = null
+    try {
+      census = await get('/api/restart').then(j)
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 409) throw err
+    }
+    const work = asWorkInFlight(census)
     if (work) await confirmRestartUnderWork(work)
   }
 

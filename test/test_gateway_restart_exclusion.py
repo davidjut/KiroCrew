@@ -19,6 +19,8 @@ one loop:
   the gateway;
 * ``POST /api/shutdown`` itself is not held off, for a person's Quit and the plain body
   alike;
+* ``GET /api/restart``, which the dashboard reads before the desktop app's own stop,
+  answers that same work as POST's refusal, with a denied row;
 * a hold taken on a loop that has closed holds nothing.
 
 Owning specs: docs/system-specs/modules/learn-cron-dashboard.md (the restart's
@@ -143,6 +145,7 @@ async def _gateway(state: SimpleNamespace) -> AsyncIterator[TestClient]:
     app["state"] = state
     routes.register(app)
     app.router.add_post("/api/restart", updates_apply.api_gateway_restart)
+    app.router.add_get("/api/restart", updates_apply.api_gateway_restart_census)
     async with TestClient(TestServer(app)) as client:
         try:
             yield client
@@ -255,6 +258,43 @@ async def test_a_restart_during_a_cutover_is_refused_with_a_denied_row(
 
 
 # ── a stop from outside the gateway reads the same refusal ────────────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("hold", "refused"),
+    [("removal", REMOVAL), ("lock", CUTOVER), ("committed", None)],
+)
+async def test_the_restart_census_refuses_the_work_a_stop_would_cut(
+    hold: str, refused: dict[str, Any] | None, audit, restart_calls, monkeypatch
+) -> None:
+    """``GET /api/restart`` is what the desktop app's own restart reads before its stop,
+    which goes through ``POST /api/shutdown`` and is not held off. It answers POST's
+    refusal with a denied row; a committed cutover has finished its writes, so a stop
+    cuts nothing of it and the census answers as usual."""
+    state = _state()
+    async with contextlib.AsyncExitStack() as stack:
+        if hold == "removal":
+            token = cutover.acquire_removal_lease("/wt/rm-me")
+            assert token is not None
+            stack.callback(leases.release_removal_lease, token)
+        elif hold == "lock":
+            await stack.enter_async_context(cutover._MAKE_LIVE_LOCK)
+        else:
+            monkeypatch.setattr(cutover, "_MAKE_LIVE_COMMITTED", True)
+        client = await stack.enter_async_context(_gateway(state))
+        resp = await client.get("/api/restart")
+        answer = (resp.status, await resp.json())
+
+    if refused is None:
+        assert answer == (200, {"ok": True, "busy": 0})
+        assert _denied(audit) == []
+    else:
+        assert answer == (409, refused)
+        assert _denied(audit) == [refused["code"]]
+    restart_calls.run.assert_not_awaited()
+    assert state._gateway_restart_task is None
+    assert not restart_pending.held()
 
 
 def _idle_read() -> MagicMock:

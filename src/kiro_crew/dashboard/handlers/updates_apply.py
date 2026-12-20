@@ -747,10 +747,21 @@ async def api_gateway_restart_census(request: web.Request) -> web.Response:
     ``{"force": false}``: an idle answer to that restarts in place. Answers the
     same ``work_in_flight`` body that POST refuses with, as a 200, or
     ``{"ok": true, "busy": 0}``.
+
+    While a worktree removal or a cutover's writes are in progress, the work a stop
+    of this gateway would cut (:func:`kiro_crew.restart_pending.refusal` without the
+    committed latch, as the idle read names it ``held_off``), it answers ``409`` with
+    that code and writes a denied ``update.restart`` row, as POST does: the app's
+    stop goes through ``POST /api/shutdown``, which is not held off.
     """
     owner_denied = await require_owner_dashboard_request(request, "update.restart_census.read")
     if owner_denied is not None:
         return owner_denied
+    held_off = restart_pending.refusal(committed=False)
+    if held_off is not None:
+        code, sentence = held_off
+        _audit_restart_denied(str(request.get("user") or "unknown"), code)
+        return web.json_response({"ok": False, "error": sentence, "code": code}, status=409)
     census = _busy_census(request.app["state"])
     if census is None:
         return web.json_response({"ok": True, "busy": 0})

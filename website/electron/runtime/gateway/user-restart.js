@@ -114,7 +114,9 @@ function createUserRestart({
       return;
     }
     try {
-      await stopGatewayGracefully();
+      // A planned restart: the gateway records the chats this stop cuts so the
+      // new process resumes them, on the same build too, as `POST /api/restart` does.
+      await stopGatewayGracefully({ restart: true });
     } catch (error) {
       // The connect below still runs: a gateway left holding the port is then
       // met by the launch's own holder checks and dialogs, never a blank splash.

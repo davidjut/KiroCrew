@@ -1514,9 +1514,16 @@ so the app loses its child and no longer stops the gateway on quit. Before it
 stops anything the page reads `GET /api/restart`, which restarts nothing: while
 work is running it shows the same "Work is still running" dialog, with the work
 named, as every other restart control, and the app restarts only on "Restart
-anyway" (a "no" is a quiet cancel; a read that fails asks nothing). A restart
-through the app ends turns that are mid-reply the way quitting does; they keep
-their Resume button.
+anyway" (a "no" is a quiet cancel; a read that fails asks nothing). While a
+worktree removal or a cutover's writes run, that read answers
+`409 removal_in_progress` or `409 cutover_in_progress`: the page shows the
+gateway's sentence and the app stops nothing. The check and the restart live in
+one place, `website/src/lib/desktopGatewayRestart.ts`. The stop
+is a planned restart (`{restart: true}` to `/api/shutdown`), so the turns it
+cuts mid-reply resume by themselves in the new process, on the same build too,
+as after `POST /api/restart`. In the desktop app every dashboard restart control
+that calls `api.restartGateway` takes this path, except a caller that waits
+through the restart in its own tab (`keepTab`), which keeps `POST /api/restart`.
 
 The row shows only in the main window, connected (liveness armed) to a gateway
 this app spawned. An adopted gateway, a remote crew and a connection window get

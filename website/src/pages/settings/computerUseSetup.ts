@@ -13,6 +13,7 @@
 
 import type { ComputerUsePermissions, ComputerUseSetupDoc, ComputerUseSetupState, ComputerUseSetupStep } from '../../api/client'
 import type { ComputerUseResponsibleApp } from '../../api/client/browserAndComputerUse'
+import { desktopGatewayRestartAvailable } from '../../lib/desktopGatewayRestart'
 
 /** macOS System Settings deep links for the two privacy panes. Byte-equal to the
  *  two URLs the desktop app's external-scheme allowlist accepts
@@ -80,27 +81,15 @@ export function canRequestGrant(): boolean {
   return typeof window.computerUseGrantAPI?.ask === 'function'
 }
 
-/** Whether the desktop app started the gateway this window shows
- *  (`window.gatewayRestartAPI.available`, the check About's Restart gateway uses:
- *  the main window, on a gateway this app spawned). An app that only adopted the
- *  gateway, one started from a terminal, does not run it under its own grants. A
- *  shell without the call, a refusal, and any answer but `true` read as no. */
-async function startedTheGateway(): Promise<boolean> {
-  const gateway = window.gatewayRestartAPI
-  if (typeof gateway?.available !== 'function') return false
-  try {
-    return (await gateway.available()) === true
-  } catch {
-    return false
-  }
-}
-
 /** Whether a click here can have macOS ask for Accessibility: the bridge, on a
- *  gateway the desktop app started. On any other gateway the app answers
- *  `not_owner` to every click, so no Ask button is offered there; the answer
- *  still covers a gateway that changed hands after this read. */
+ *  gateway the desktop app started (`desktopGatewayRestartAvailable`, the check
+ *  About's Restart gateway uses: the main window, on a gateway this app spawned).
+ *  An app that only adopted the gateway, one started from a terminal, does not run
+ *  it under its own grants, and answers `not_owner` to every click there, so no
+ *  Ask button is offered; the answer still covers a gateway that changed hands
+ *  after this read. */
 export async function canAskForGrant(): Promise<boolean> {
-  return canRequestGrant() && (await startedTheGateway())
+  return canRequestGrant() && (await desktopGatewayRestartAvailable())
 }
 
 /** The two grants the desktop app can have macOS ask for. */
