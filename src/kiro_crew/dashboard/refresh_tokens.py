@@ -218,6 +218,9 @@ class RefreshStateManager:
     refresh could still hit reuse-detection. This is a rare, self-correcting
     window (the user simply re-mints via the ``kirocrew token`` URL) and keeping
     short-lived race state off disk avoids persisting live token material.
+    Because the entry never outlives the process, its age is also measured on
+    ``time.monotonic()``, so a wall clock set back cannot keep it alive past the
+    window.
     """
 
     def __init__(self, state_path: Path | None = None) -> None:
@@ -247,7 +250,7 @@ class RefreshStateManager:
         # every bound chain to unbound, which is the shape of gap this record
         # exists to close.
         self._chain_peers: dict[str, tuple[str, float]] = {}
-        # chain_id -> (jti, ts, ip, replacement_pair_json) for the single
+        # chain_id -> (jti, ts, ip, replacement_pair_json, mono_ts) for the single
         # most-recently-consumed jti on the chain (the CHAIN HEAD). The
         # multi-tab grace window re-serves this replacement pair instead of
         # minting yet another rotation when the just-consumed head jti is
@@ -260,7 +263,7 @@ class RefreshStateManager:
         # signal. The recorded replacement always carries the current live
         # head token, so re-serving it can never roll a shared cookie jar back
         # to an already-consumed jti.
-        self._grace_replacements: dict[str, tuple[str, float, str, str]] = {}
+        self._grace_replacements: dict[str, tuple[str, float, str, str, float]] = {}
         # The rotation whose write is in flight, per chain: ``(jti, ip, done)``. Set in the
         # same critical section that marks the jti consumed and removed in the one that
         # installs the grace entry or rolls the mark back, so a duplicate refresh that finds a
@@ -397,7 +400,13 @@ class RefreshStateManager:
         # overwriting any prior entry for the chain. Only that newest jti authenticates a
         # same-IP replay; an older rotated one trips reuse-detection instead.
         with self._lock:
-            self._grace_replacements[chain_id] = (jti, time.time(), ip, replacement)
+            self._grace_replacements[chain_id] = (
+                jti,
+                time.time(),
+                ip,
+                replacement,
+                time.monotonic(),
+            )
             self._pending_rotations.pop(chain_id, None)
         return True
 
@@ -548,8 +557,9 @@ class RefreshStateManager:
         recently-consumed jti per chain — the most-recently-rotated one (the
         chain head) — and only accept a replay of *that* jti. The presented
         ``jti`` must equal the recorded head jti, and the replay must be from
-        the same source IP within ``REFRESH_GRACE_SECS``. If so we re-serve the
-        head's replacement pair (which carries the current live, not-yet-consumed
+        the same source IP within ``REFRESH_GRACE_SECS``, measured on both the
+        wall clock and the monotonic clock. If so we re-serve the head's
+        replacement pair (which carries the current live, not-yet-consumed
         refresh token) instead of minting yet another rotation — absorbing the
         benign single-refresh race where a duplicate request presents the
         just-consumed head.
@@ -573,7 +583,7 @@ class RefreshStateManager:
             entry = self._grace_replacements.get(chain_id)
             if entry is None:
                 return None
-            head_jti, ts, cached_ip, replacement = entry
+            head_jti, ts, cached_ip, replacement, mono_ts = entry
             # Chain-head-only: accept a replay of ONLY the single most-recently-
             # rotated jti. Anything older is suspected reuse -> no grace.
             if jti != head_jti:
@@ -581,6 +591,8 @@ class RefreshStateManager:
             if cached_ip != ip:
                 return None
             if now - ts > REFRESH_GRACE_SECS:
+                return None
+            if time.monotonic() - mono_ts > REFRESH_GRACE_SECS:
                 return None
             return replacement
 
@@ -599,9 +611,12 @@ class RefreshStateManager:
                 if peer_entry[1] < now:
                     self._chain_peers.pop(chain_id, None)
             for chain_id, entry in list(self._grace_replacements.items()):
-                # Grace entries are short-lived: drop any whose recorded
-                # timestamp is older than 2x the grace window.
-                if now - entry[1] > REFRESH_GRACE_SECS * 2:
+                # Grace entries are short-lived: drop any older than 2x the
+                # grace window on either clock.
+                if (
+                    now - entry[1] > REFRESH_GRACE_SECS * 2
+                    or time.monotonic() - entry[4] > REFRESH_GRACE_SECS * 2
+                ):
                     self._grace_replacements.pop(chain_id, None)
 
     def clear_all(self) -> None:
