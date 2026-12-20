@@ -15,6 +15,7 @@ copy at adoption.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 from typing import Any
@@ -25,6 +26,7 @@ from kiro_crew import github_runner
 from kiro_crew.apps import github_cli_commands as catalog
 from kiro_crew.apps import github_cli_sdk as gh_sdk
 from kiro_crew.apps import host_exec_grants, manager
+from kiro_crew.apps.app_redaction import redacted_for_app
 from kiro_crew.apps.builtin_adoption_baseline import GrantBaseline
 from kiro_crew.apps.builtin_adoption_checks import widening_refusal
 from kiro_crew.apps.context import build_app_context
@@ -33,7 +35,7 @@ from kiro_crew.apps.manifest import AppManifest
 from kiro_crew.apps.official_catalog import _disclosed_permissions_manifest
 from kiro_crew.apps.permissions import format_permissions_summary
 from kiro_crew.apps.point_grants import grant_source, point_grant_families
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic, synth
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 APP = "review-app"
@@ -365,6 +367,133 @@ def test_an_admitted_call_runs_through_the_chokepoint_and_hides_the_token(
         assert row["source"] == "app_context"
         assert row["resources"] == f"{COMMENT} host=github.com"
         assert "repos/o/r" not in row["resources"] and _TOKEN not in str(row)
+
+
+_COOKIE_SECRET = synth(40, seed=8)
+#: A body quoting a curl command: the masked cookie value sits just before an escaped quote.
+_CURL = f'curl -H "Cookie: session={_COOKIE_SECRET}" https://example.test'
+_PEM_BODY = synth(64, seed=12)
+
+
+def _gh_prints(monkeypatch, stdout: str) -> None:
+    monkeypatch.setattr(github_runner, "resolve_gh", lambda **_: _FAKE_GH)
+    monkeypatch.setattr(
+        github_runner.subprocess,
+        "run",
+        lambda argv, **_: subprocess.CompletedProcess(argv, 0, stdout=stdout.encode(), stderr=b""),
+    )
+
+
+def _json_lines(*items: Any) -> str:
+    return "".join(json.dumps(item) + "\n" for item in items)
+
+
+def _gh_json(item: Any) -> str:
+    """*item* as ``gh ... --jq`` prints it: Go's encoder writes ``<``, ``>`` and ``&`` escaped."""
+    line = json.dumps(item)
+    for char, escape in (("<", "\\u003c"), (">", "\\u003e"), ("&", "\\u0026")):
+        line = line.replace(char, escape)
+    return line + "\n"
+
+
+def _decoded(text: str) -> list[Any]:
+    """Each line of *text* decoded, ``None`` for a line that is not JSON."""
+    out: list[Any] = []
+    for line in text.splitlines():
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            out.append(None)
+    return out
+
+
+def test_json_lines_still_decode_once_a_value_in_them_is_masked(granted, rows, monkeypatch) -> None:
+    html = f"<b>see</b> & {_CURL}"
+    stdout = _json_lines({"number": 1, "body": _CURL})
+    stdout += _gh_json({"number": 2, "body": html}) + _json_lines({"number": 3, "body": "b"})
+    _gh_prints(monkeypatch, stdout)
+    result = _sdk().run(["api", "repos/o/r/pulls/7"])
+    assert result.ok and _COOKIE_SECRET not in result.stdout
+    assert _decoded(result.stdout) == [
+        {"number": 1, "body": redacted_for_app(_CURL)},
+        {"number": 2, "body": redacted_for_app(html)},
+        {"number": 3, "body": "b"},
+    ]
+    # Each string is written back with the escapes it came in.
+    assert "\\u003cb\\u003esee\\u003c/b\\u003e \\u0026 curl" in result.stdout
+
+
+def test_one_indented_document_still_decodes_once_a_value_in_it_is_masked(
+    granted, rows, monkeypatch
+) -> None:
+    _gh_prints(monkeypatch, json.dumps({"number": 1, "body": _CURL, "labels": ["a"]}, indent=2))
+    result = _sdk().run(["api", "repos/o/r/pulls/7"])
+    assert result.ok and _COOKIE_SECRET not in result.stdout
+    try:
+        decoded = json.loads(result.stdout)
+    except ValueError:
+        decoded = None
+    assert decoded == {
+        "number": 1,
+        "body": redacted_for_app(_CURL),
+        "labels": ["a"],
+    }
+
+
+@pytest.mark.parametrize(
+    ("stdout", "secret"),
+    [
+        # The JSON key names the credential; its value alone reads as nothing.
+        (
+            _json_lines({"aws_secret_access_key": aws_secret(seed=3)}, {"body": _CURL}),
+            aws_secret(seed=3),
+        ),
+        # A private key whose lines are separate strings.
+        (
+            _json_lines(
+                "-----BEGIN RSA PRIVATE KEY-----",
+                _PEM_BODY,
+                "-----END RSA PRIVATE KEY-----",
+                {"body": _CURL},
+            ),
+            _PEM_BODY,
+        ),
+        # Not JSON, though it holds a quoted string.
+        ('run: sh -c "' + _CURL.replace('"', '\\"') + '"\n', _COOKIE_SECRET),
+        # JSON with an escape neither encoder writes.
+        ('{"body": "' + _CURL.replace('"', '\\"').replace("/", "\\/") + '"}\n', _COOKIE_SECRET),
+        # An AWS key ID and its secret in different strings, short masked values between
+        # them: only the pass over the whole text pairs the two.
+        (
+            _json_lines(
+                {
+                    "id": "AKIA" + synth(16, seed=5).upper(),
+                    "headers": [f"Authorization: Bearer {synth(8, seed=9)}"] * 5,
+                    "note": "see the deploy notes for the staging account " * 2,
+                    "s": aws_secret(seed=3),
+                }
+            ),
+            aws_secret(seed=3),
+        ),
+        # Nested too deep for the decoder.
+        ("[" * 100_000 + json.dumps(_CURL) + "]" * 100_000 + "\n", _COOKIE_SECRET),
+    ],
+    ids=[
+        "json-key-names-it",
+        "key-split-over-strings",
+        "not-json",
+        "other-escapes",
+        "key-id-apart-from-its-secret",
+        "too-deep",
+    ],
+)
+def test_output_not_safe_to_mask_string_by_string_gets_the_plain_pass(
+    granted, rows, monkeypatch, stdout, secret
+) -> None:
+    _gh_prints(monkeypatch, stdout)
+    result = _sdk().run(["api", "repos/o/r/pulls/7"])
+    assert result.ok and result.stdout == redacted_for_app(stdout)
+    assert secret not in result.stdout
 
 
 def test_a_hostname_pins_the_child_host(granted, rows, spawned) -> None:

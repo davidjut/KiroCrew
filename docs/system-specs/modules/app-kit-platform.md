@@ -16448,8 +16448,17 @@ directory, and gets back only the exit code, the command id and both pipes passe
 `apps/app_redaction.redacted_for_app` (`platform.redact_via_context` under
 `redaction_switch.always_scan`, the pass a sandboxed child's output takes, shared with the
 agent turn reply of § 32a), so a token `gh` printed is replaced before the app sees it
-(`security_posture_sinks_gateway`, "An app's gh output"). No catalog command prints auth
-state: there is no `auth` word, no free `--jq` and no `-F` file read.
+(`security_posture_sinks_gateway`, "An app's gh output"). That pass can take the backslash of
+an escaped quote with a mask, so for stdout that is one JSON document or JSON lines each JSON
+string is also masked on its own and written back with the escapes it came in (as `json.dumps`
+writes them with `ensure_ascii=False`, or with `<`, `>`, `&`, U+2028 and U+2029 escaped too, as
+`gh api --jq` prints them).
+The app gets that result only when it is the whole-text pass's own output with those
+backslashes put back and nothing else changed (`github_cli_sdk._only_escapes_put_back`), so it
+sees nothing that pass hid; otherwise (a string with other escapes, a JSON key that names the
+credential, a key ID near its secret, a private-key header, a document nested too deep to
+decode) it gets the whole-text pass's output. No catalog command prints auth state: there is
+no `auth` word, no free `--jq` and no `-F` file read.
 
 **Every call is recorded.** Each refusal writes one Security Event Log row, caller
 `app:<name>`, source `app_context`, operation `<app>.gh_run` (the one `run_gh` derives),

@@ -38,6 +38,7 @@ or the input. Nothing here names an app, and nothing holds per-caller state.
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import subprocess
@@ -83,6 +84,16 @@ MAX_INPUT_BYTES = 1024 * 1024
 
 #: The host every ``gh`` reaches without an Enterprise listing.
 GITHUB_COM = "github.com"
+
+_DECODER = json.JSONDecoder()
+#: What Go's JSON encoder (``gh ... --jq`` output) writes escaped and ``json.dumps`` does not.
+_HTML_SAFE = {
+    "<": "\\u003c",
+    ">": "\\u003e",
+    "&": "\\u0026",
+    "\u2028": "\\u2028",
+    "\u2029": "\\u2029",
+}
 
 
 @dataclass(frozen=True)
@@ -193,6 +204,88 @@ def _redacted(text: str | None) -> str:
     from kiro_crew.apps.app_redaction import redacted_for_app
 
     return redacted_for_app(text) if text else ""
+
+
+def _is_json(text: str) -> bool:
+    """Whether *text* is one JSON document, or JSON lines (every line not blank is one).
+
+    A document nested too deep for the decoder to read counts as not JSON.
+    """
+    try:
+        json.loads(text)
+    except (ValueError, RecursionError):
+        try:
+            for line in text.split("\n"):
+                if line.strip():
+                    json.loads(line)
+        except (ValueError, RecursionError):
+            return False
+    return True
+
+
+def _encoded(value: str, html_safe: bool) -> str:
+    """*value* as ``json.dumps(value, ensure_ascii=False)`` writes it or, *html_safe*, Go's."""
+    token = json.dumps(value, ensure_ascii=False)
+    if html_safe:
+        for char, escape in _HTML_SAFE.items():
+            token = token.replace(char, escape)
+    return token
+
+
+def _only_escapes_put_back(shaped: str, redacted: str) -> bool:
+    """Whether *shaped* is *redacted* with nothing changed but backslashes put back.
+
+    Each such backslash stands right before a quote, where *redacted* has the quote
+    alone. Every other character of the two is the same, in the same order, so
+    *shaped* shows nothing that *redacted* hides.
+    """
+    i = j = 0
+    while (k := shaped.find('\\"', i)) != -1:
+        if not redacted.startswith(shaped[i:k], j):
+            return False
+        j += k - i
+        if redacted.startswith('\\"', j):
+            j += 2
+        elif redacted.startswith('"', j):
+            j += 1
+        else:
+            return False
+        i = k + 2
+    return shaped[i:] == redacted[j:]
+
+
+def _redacted_stdout(text: str | None) -> str:
+    """*text* through :func:`_redacted`, keeping JSON output decodable.
+
+    The pass reads the output as one text, so a mask can take the backslash of an
+    escaped quote after it and leave a line that does not decode. For JSON output each
+    string is also masked on its own and written back with the escapes it came in (as
+    :func:`_encoded` writes them), every other character kept. The app gets that only
+    when it is the pass's own output with those backslashes put back and nothing else
+    changed (:func:`_only_escapes_put_back`), so it sees nothing the pass hid.
+    Otherwise (a string with other escapes, or a mask the pass makes only with the text
+    around it: a JSON key that names the credential, a key ID near its secret, a
+    private-key header) the app gets the pass's output, as before.
+    """
+    redacted = _redacted(text)
+    if not text or redacted == text or not _is_json(text):
+        return redacted
+    from kiro_crew.apps.app_redaction import redacted_for_app
+
+    parts: list[str] = []
+    end = 0
+    # Valid JSON has a quote outside a string only where a string starts.
+    while (start := text.find('"', end)) != -1:
+        value, after = _DECODER.raw_decode(text, start)
+        token = text[start:after]
+        masked = redacted_for_app(value)
+        if masked != value:
+            token = _encoded(masked, html_safe=_encoded(value, False) != token)
+        parts += [text[end:start], token]
+        end = after
+    parts.append(text[end:])
+    shaped = "".join(parts)
+    return shaped if _only_escapes_put_back(shaped, redacted) else redacted
 
 
 class GithubCliSDK:
@@ -374,7 +467,7 @@ class GithubCliSDK:
             )
         return GithubCliResult(
             returncode=proc.returncode,
-            stdout=_redacted(proc.stdout),
+            stdout=_redacted_stdout(proc.stdout),
             stderr=_redacted(proc.stderr),
             command=command,
         )
