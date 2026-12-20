@@ -48,6 +48,7 @@ from kiro_crew.dashboard.chat_utils import (
     SPEC_HOOKS_NOTICE_KIND,
     RecoveryPayload,
     RecoveryProvenance,
+    _redact_deep,
     has_recovery_provenance,
     is_synthetic_recovery_item,
     mint_options_token,
@@ -141,6 +142,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
         _turn_full_reply_text,
         _turn_reply_segments,
+        _turn_transcript_entries,
     )
     from kiro_crew.security.redaction_switch import always_scan
 
@@ -1204,6 +1206,7 @@ async def _fire(
     mcp_server: str = "",
     replay: bool = False,
     extra_hooks_tool_response: dict | None = None,
+    turn_transcript: list[dict] | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1216,6 +1219,7 @@ async def _fire(
     canonical name and trusted MCP server, and join both, as on the subagent
     gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
     uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
+    ``turn_transcript`` is a Stop's list of the turn's text and calls, already redacted.
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1274,6 +1278,7 @@ async def _fire(
                 session_model=_model,
                 replay=replay,
                 extra_hooks_tool_response=extra_hooks_tool_response,
+                turn_transcript=turn_transcript,
             )
         finally:
             _unevaluated_tool_regexes.reset(unevaluated_token)
@@ -1407,6 +1412,23 @@ async def _fire(
     return injected
 
 
+def _redacted_turn_transcript(entries: list[dict]) -> list[dict]:
+    """*entries* (:func:`_turn_transcript_entries`) as a Stop hook reads them.
+
+    Every string is redacted in full, with the owner's redaction off too, as
+    ``assistant_text`` is; then each call's output is cut as its ``PostToolUse``
+    hook's is, after the pass, so the cut cannot split a credential.
+    """
+    from kiro_crew.hook_output import bounded_hook_output
+
+    with always_scan():
+        redacted = _redact_deep(entries)
+    for entry in redacted:
+        if entry["type"] == "tool":
+            entry["tool_response"] = bounded_hook_output(entry["tool_response"])
+    return redacted
+
+
 async def _turn_stop_hook(turn: _ChatTurn) -> None:
     """The Stop hook, the continuations it and a tool refusal queue, the reply's Slack and cross-surface legs."""
     _answer_text = turn._answer_text
@@ -1433,6 +1455,9 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # inside the turn's chat seam with the owner's redaction off too.
     with always_scan():
         _final = redact_credentials(redact_exfiltration_urls(turn.assistant_text)[0])[0]
+    # The whole turn for the hook (``turn_transcript``), redacted in full the same
+    # way, off the loop: a long turn holds many tool outputs.
+    _transcript = await asyncio.to_thread(_redacted_turn_transcript, _turn_transcript_entries(turn))
     # Report how deep this hook-continuation run is so a gate hook can
     # diagnose or apply a stricter limit than the configurable backstop.
     _stop_hook_out = await _fire(
@@ -1440,6 +1465,7 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         HOOK_EVENT_STOP,
         _final,
         hook_continuation_count=slot._hook_continuation_depth,
+        turn_transcript=_transcript,
     )
 
     # ── Stop-hook continuation ─────────────────────────────────────────

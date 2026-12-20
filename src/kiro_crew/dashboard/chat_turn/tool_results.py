@@ -1002,6 +1002,12 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
         _post_input = turn._pending_tool_inputs.pop(event.tool_call_id, None)
+        # The call as the turn's Stop hook lists it (``turn_transcript``), placed
+        # after the reply row written before it; redacted in full and cut there.
+        _reply_mids = getattr(slot, "_turn_reply_mids", None)
+        turn._stop_hook_calls.append(
+            (_reply_mids[-1] if _reply_mids else None, _tool_name, _post_input, _redacted_out)
+        )
         try:
             from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 

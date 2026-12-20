@@ -371,6 +371,7 @@ class _ChatTurn:
     _stop_class: "StopClass"
     _stop_gen_at_entry: "int"
     _stop_gen_turn_start: "Any | int"
+    _stop_hook_calls: "list[tuple[str | None, str, dict | None, str]]"
     _stop_reason: "str"
     _tcid_collapsed: "set[str]"
     _tcid_first_source: "dict[str, str]"

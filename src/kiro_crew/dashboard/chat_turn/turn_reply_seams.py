@@ -777,6 +777,11 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
 
     The row ids and why they come from the snapshot: :func:`_turn_full_reply_text`.
     """
+    return [_mirror_row_text(p) for _, p in _turn_reply_rows(turn) if p]
+
+
+def _turn_reply_rows(turn: "_ChatTurn") -> list[tuple[str | None, str]]:
+    """``(row id, text as written)`` for each of THIS turn's reply rows, in window order."""
     slot = turn.slot
     snapshot = turn._reply_mids_snapshot
     mids = snapshot if isinstance(snapshot, list) else getattr(slot, "_turn_reply_mids", None)
@@ -786,12 +791,45 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
     # A saved row names the session's stored copy of each picture. The mirror may
     # send a picture only from where the agent works, so it reads the paths the
     # agent wrote; its gates then judge those.
-    parts = [
-        text_as_written(row_mid(row), row.get("content", ""))
+    return [
+        (row_mid(row), text_as_written(row_mid(row), row.get("content", "")))
         for row in slot.messages
         if row_mid(row) in wanted and row.get("role") == "assistant"
     ]
-    return [_mirror_row_text(p) for p in parts if p]
+
+
+def _turn_transcript_entries(turn: "_ChatTurn") -> list[dict]:
+    """THIS turn's reply text and its own tool calls, in order and as written.
+
+    What a Stop hook reads as ``turn_transcript`` before its redaction. The rows
+    between two calls are one ``text`` entry, joined as :func:`_turn_full_reply_text`
+    joins them; a call comes after the reply row written before it
+    (``turn._stop_hook_calls``). A turn that names no row has
+    ``turn.assistant_text`` as its text, as there.
+    """
+    rows = _turn_reply_rows(turn)
+    ids = [mid for mid, _ in rows]
+    entries: list[dict] = []
+
+    def add_text(texts: list[str]) -> None:
+        joined = "\n\n".join(t for t in (_mirror_row_text(p) for p in texts if p) if t)
+        if joined:
+            entries.append({"type": "text", "text": joined})
+
+    start = 0
+    for before, tool_name, tool_input, output in turn._stop_hook_calls:
+        end = max(start, ids.index(before) + 1 if before in ids else 0)
+        add_text([p for _, p in rows[start:end]])
+        start = end
+        call: dict = {"type": "tool"}
+        if tool_name:
+            call["tool_name"] = tool_name
+        if tool_input is not None:
+            call["tool_input"] = tool_input
+        call["tool_response"] = output
+        entries.append(call)
+    add_text([p for _, p in rows[start:]] if rows else [turn.assistant_text])
+    return entries
 
 
 def _mirror_row_text(text: str) -> str:
