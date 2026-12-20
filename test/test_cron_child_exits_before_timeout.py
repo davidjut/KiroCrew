@@ -124,9 +124,12 @@ def test_a_process_holding_only_stderr_can_write_to_it_after_the_run(
     unwrapped, leftovers, tmp_path
 ):
     # The shell's exit ends stdout, which communicate() then closes; the subshell
-    # keeps only stderr and writes to it after the run has ended.
-    wrote = tmp_path / "wrote"
-    late = f"sleep 7; echo late >&2; touch {shlex.quote(str(wrote))}; exec sleep 30"
+    # keeps only stderr and writes to it once the run has returned and says so.
+    go, wrote = tmp_path / "go", tmp_path / "wrote"
+    late = (
+        f"while [ ! -e {shlex.quote(str(go))} ]; do sleep 0.1; done; "
+        f"echo late >&2; touch {shlex.quote(str(wrote))}; exec sleep 30"
+    )
     result = run_command_sandboxed(
         f"({late}) >/dev/null & echo $!",
         timeout=5,  # flake-ok: the run must reach its timeout
@@ -137,6 +140,8 @@ def test_a_process_holding_only_stderr_can_write_to_it_after_the_run(
         leftovers.append(int(leftover))
 
     assert result == {"status": "ok", "output": f"{leftover}\n", "exit_code": 0}
+    assert not wrote.exists(), "the subshell wrote before the run returned"
+    go.touch()
     # Past the write only if it did not end the subshell with SIGPIPE.
     wait_until(wrote.exists, describe=lambda: "the subshell's write to the held stderr")
     assert platform_compat.pid_exists(int(leftover)), "the late write ended the process"
@@ -192,7 +197,12 @@ def test_a_run_whose_pipes_communicate_already_closed_is_not_taken_as_exited():
         [sys.executable, "-c", "print('out')"], stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
     # Reads both pipes to their end, which closes them, and reaps the child.
-    proc.communicate()
+    try:
+        proc.communicate(timeout=60)  # flake-ok: a deadline for a stalled child, not a wait
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
     # What communicate()'s last wait() raises: no output on it.
     timed_out = subprocess.TimeoutExpired(proc.args, 5)  # flake-ok: a value, not a wait
 
@@ -212,3 +222,39 @@ def test_what_the_child_wrote_as_communicate_timed_out_is_kept():
 
     assert cron_script._output_of_an_exited_child(proc, timed_out, "tail") == (b"head\ntail\n", b"")
     assert not cron_script._HELD_PIPES, "pipes at their end of file were held"
+
+
+def test_an_undecodable_byte_neither_loses_the_result_nor_the_handoff(unwrapped, leftovers):
+    result = run_command_sandboxed(
+        "sleep 30 & echo $!; printf 'bad \\377\\n'",
+        timeout=5,  # flake-ok: the run must reach its timeout
+        job_id="bytes",
+    )
+    leftover = result["output"].split("\n")[0].strip()
+    if leftover.isdigit():
+        leftovers.append(int(leftover))
+
+    assert result["status"] == "ok" and result["exit_code"] == 0, result
+    assert "bad \ufffd" in result["output"], result
+    assert len(cron_script._HELD_PIPES) == 1, "the pipes were not handed off"
+
+
+def test_a_reader_that_cannot_start_gives_its_slot_back(unwrapped, leftovers, caplog):
+    def no_thread(self):
+        raise RuntimeError("can't start new thread")
+
+    with (
+        patch("threading.Thread.start", no_thread),
+        caplog.at_level(logging.WARNING, logger="kiro_crew.cron_script"),
+    ):
+        result = run_command_sandboxed(
+            "sleep 30 & echo $!",
+            timeout=5,  # flake-ok: the run must reach its timeout
+            job_id="nothread",
+        )
+    if result["output"].strip().isdigit():
+        leftovers.append(int(result["output"]))
+
+    assert result["status"] == "ok", result
+    assert not cron_script._HELD_PIPES, "a failed start kept its slot"
+    assert "closed (no thread could start to read them)" in caplog.text

@@ -362,9 +362,9 @@ def _output_of_an_exited_child(
     with _PROCS_LOCK:
         if job_id in _CANCELLED_PROC_JOBS or proc.poll() is None:
             return None
-    streams = (
-        _read_so_far(proc.stdout, (timed_out.stdout or b"") + _read_what_it_holds(proc.stdout)),
-        _read_so_far(proc.stderr, (timed_out.stderr or b"") + _read_what_it_holds(proc.stderr)),
+    raw = (
+        (timed_out.stdout or b"") + _read_what_it_holds(proc.stdout),
+        (timed_out.stderr or b"") + _read_what_it_holds(proc.stderr),
     )
     pipes = tuple(p for p in pipes if not p.closed)
     if proc.stdin is not None:
@@ -374,25 +374,33 @@ def _output_of_an_exited_child(
         except OSError:
             pass
     if not pipes:
-        return streams
+        return _read_so_far(proc.stdout, raw[0]), _read_so_far(proc.stderr, raw[1])
+    closed = f"closed ({MAX_HELD_READS} runs hold theirs)"
     with _PROCS_LOCK:
         held = len(_HELD_PIPES) < MAX_HELD_READS
         if held:
             _HELD_PIPES.add(pipes)
     if held:
-        threading.Thread(
-            target=_drop_until_closed, args=(pipes,), name=f"cron-held-{job_id}", daemon=True
-        ).start()
-    else:
+        try:
+            threading.Thread(
+                target=_drop_until_closed, args=(pipes,), name=f"cron-held-{job_id}", daemon=True
+            ).start()
+        except RuntimeError:
+            # No thread to start (the gateway's thread limit): give the slot back.
+            with _PROCS_LOCK:
+                _HELD_PIPES.discard(pipes)
+            held, closed = False, "closed (no thread could start to read them)"
+    if not held:
         _close_pipes(*pipes)
     logger.warning(
         "Cron %s: its child exited, but a process it started still held its output at the "
         "%ss timeout; that process is left running, and its pipes are %s",
         job_id,
         timed_out.timeout,
-        "read until it closes them" if held else f"closed ({MAX_HELD_READS} runs hold theirs)",
+        "read until it closes them" if held else closed,
     )
-    return streams
+    # Decoded once the pipes are handed off, so a decode cannot skip the handoff.
+    return _read_so_far(proc.stdout, raw[0]), _read_so_far(proc.stderr, raw[1])
 
 
 def _read_what_it_holds(pipe: Any) -> bytes:
@@ -420,12 +428,13 @@ def _read_so_far(pipe: Any, raw: bytes) -> Any:
     """*raw*, what was read from *pipe* at the timeout, as ``communicate()`` hands output back.
 
     A text pipe's bytes are decoded and their newlines translated as ``communicate()``
-    does at the end; a character cut in two at the end of *raw* is left out.
+    does at the end; a character cut in two at the end of *raw* is left out. A byte
+    the encoding cannot decode reads as U+FFFD, so it cannot lose the run's result.
     """
     encoding = getattr(pipe, "encoding", None)
     if encoding is None:
         return raw
-    text = codecs.getincrementaldecoder(encoding)(pipe.errors).decode(raw)
+    text = codecs.getincrementaldecoder(encoding)("replace").decode(raw)
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
