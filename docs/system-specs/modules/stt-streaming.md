@@ -839,6 +839,21 @@ or one in a session's first utterance, is kept too. The accepted residual is a l
 filler really said after a noise-gated pause. `test/test_stt_session.py` pins each
 condition.
 
+A recording with nothing said in it at all, quiet-room noise near -60 dBFS for many
+seconds, clears the same floor, and whisper turns it into an invented sentence of any
+length, so no text rule can catch it. So before the final decode of any utterance,
+the first too, whose detector never latched speech, `stt.session._holds_speech`
+judges the audio itself: its quiet floor is the 10th percentile of its frame energies,
+held no lower than `ABSOLUTE_SILENCE_DB`, and it holds speech when
+`MIN_SPEECH_EVIDENCE_FRAMES` frames clear that floor by `SPEECH_MARGIN_DB`. If none
+do, the final is empty and no decode runs. The floor is the whole recording's, not
+the streaming detector's, so a word too short to latch the detector, or one whose
+first frame seeded its floor, still has frames above it, and the clamp keeps a word
+between noise-gated zeros above it too. One click is a single frame and does not
+count. A recording under `MIN_DECODE_SECS` is always decoded, since too few frames
+tell a floor from a word. The accepted residual is speech with no quieter frame in
+it at all, such as a hum that starts with the recording and is held to its end.
+
 Both batch and final recognition retry an empty decode only when the resident
 model key changed. Silence does not pay for the same inference twice; all-zero
 batch recordings skip model loading and inference entirely.

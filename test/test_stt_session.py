@@ -588,18 +588,22 @@ async def test_pending_audio_is_what_teardown_asks_about(fake):
 @pytest.mark.parametrize(
     ("after_a_final", "tail", "decoded", "final"),
     [
-        (True, _room_tone(0.5), "you", ""),
-        (True, _room_tone(0.5), "Thank you.", ""),
-        (True, _room_tone(0.5), "spoken words", "spoken words"),
+        (True, _room_tone(0.1), "you", ""),
+        (True, _room_tone(0.1), "Thank you.", ""),
+        (True, _room_tone(0.1), "spoken words", "spoken words"),
+        (True, _room_tone(2.0), "spoken words", ""),
+        (True, _silence_int16(0.5) + _int16(0.1) + _silence_int16(0.5), "No.", "No."),
         (True, _int16(0.3), "Thank you.", "Thank you."),
         (False, _room_tone(0.5), "Thank you.", "Thank you."),
     ],
     ids=[
-        "room-tone-you",
-        "room-tone-thank-you",
-        "room-tone-other-text",
+        "short-room-tone-you",
+        "short-room-tone-thank-you",
+        "short-room-tone-other-text",
+        "long-room-tone-other-text",
+        "gated-short-word",
         "spoken-thank-you",
-        "first-utterance-thank-you",
+        "short-first-utterance-thank-you",
     ],
 )
 async def test_a_trailing_room_tone_final_drops_only_a_lone_filler(
@@ -607,8 +611,10 @@ async def test_a_trailing_room_tone_final_drops_only_a_lone_filler(
 ):
     """Room tone after a finalised utterance does not end the dictation with "you".
 
-    It clears the digital-silence floor, so it is decoded, and whisper turns it into a
-    lone filler. Any other text, a filler the detector heard spoken, and a session's
+    A tail under a second is too short to judge on its audio, so it is decoded, and
+    whisper turns it into a lone filler, which is dropped. A longer tail with nothing
+    above its quiet floor is not decoded at all. Other text from a short tail, a
+    word after a noise-gated pause, a filler the detector heard spoken, and a short
     first utterance are kept.
     """
     fake._text = decoded
@@ -648,6 +654,59 @@ async def test_a_silent_recording_is_not_decoded_at_all(fake):
     assert event.text == ""
     assert event.audio_end_sample == 2 * SR
     assert fake.decodes == []
+
+
+def _click() -> bytes:
+    """One 20 ms frame of a key click or a desk bump, far above room tone."""
+    rng = np.random.default_rng(5)
+    burst = rng.standard_normal(vad.FRAME_SAMPLES) * 0.3
+    return (np.clip(burst, -1.0, 1.0).astype(np.float32) * 32767).astype("<i2").tobytes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "recording",
+    [
+        _room_tone(12.0),
+        _silence_int16(0.3) + _room_tone(12.0),
+        _room_tone(6.0) + _click() + _room_tone(6.0),
+    ],
+    ids=["room-tone", "warm-up-zeros-then-room-tone", "room-tone-with-a-click"],
+)
+async def test_a_recording_with_nothing_said_is_not_decoded(fake, recording):
+    """Pressing the mic and saying nothing leaves the message box empty.
+
+    Quiet-room noise near -60 dBFS clears the digital-silence floor, and whisper fed
+    seconds of it invents a sentence no text filter can tell from dictation. So a
+    first utterance the detector heard no speech in, with nothing above the
+    recording's own quiet floor, is not decoded.
+    """
+    fake._text = "1.5gm of flour 2.5gm of salt 1.5gm of sugar"
+    session = _session()
+    await session.prepare()
+    assert await _feed(session, recording) == []
+    event = await session.finish()
+    assert event.kind == session_mod.KIND_FINAL
+    assert event.text == ""
+    assert event.audio_end_sample == len(recording) // 2
+    assert fake.decodes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "around",
+    [_silence_int16(0.5), _room_tone(0.5)],
+    ids=["noise-gated", "room-tone"],
+)
+async def test_a_word_too_short_for_the_detector_is_still_decoded(fake, around):
+    """Five frames of speech do not latch the detector, and are still speech."""
+    session = _session()
+    await session.prepare()
+    await _feed(session, around + around + _int16(0.1) + around)
+    assert not session._endpointer.speech_frames_seen, "the detector must have missed it"
+    event = await session.finish()
+    assert event.text == "spoken words"
+    assert fake.kinds == [telemetry.KIND_FINAL]
 
 
 @pytest.mark.asyncio
