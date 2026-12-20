@@ -725,8 +725,14 @@ async def _resolve_permission(
     turn_floor: Callable[[LLMEvent], Awaitable[tuple[str, str] | None]] | None = None,
     turn_withdrawal: Callable[[], tuple[str, str] | None] | None = None,
     deny_waivers: frozenset[str] = frozenset(),
+    trust_reads: Callable[[], bool] | None = None,
 ) -> bool:
     """Resolve a tool permission request. Returns True if approved.
+
+    *trust_reads*, when given, is asked once per request: True hands the hook gate
+    ``trust_reads``, the Reads approval mode's one extra read-only proof (Kiro
+    Crew's own read-only tools), as a dashboard chat on Reads does. A scheduled
+    job on Reads passes it.
 
     *deny_waivers*, when given, are deny-rule refusal keys the turn's owner allowed
     (a cron job's allowed rules, ``dashboard.cron_deny_allow``). A sub-agent's
@@ -1174,6 +1180,12 @@ async def _resolve_permission(
     _held = list(_bot_held) + _person_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
+        # Read here at the gate, after the awaits above, so a Reads the policy just
+        # ended is not carried in. Passed only when on: every other request is
+        # judged exactly as before.
+        _reads_kwargs: dict[str, Any] = (
+            {"trust_reads": True} if trust_reads is not None and trust_reads() else {}
+        )
         # A person can answer this request only when the caller passed an approver;
         # with none, the gate judges a Windows share read as before (approver_present).
         with approver_present(on_tool_approval is not None):
@@ -1189,6 +1201,7 @@ async def _resolve_permission(
                 served_agent=effective_agent(provider),
                 **hook_gate_kwargs(event),
                 **_waiver_kwargs,
+                **_reads_kwargs,
                 # READ_ONLY asks for the classifier's verdict alone: the gate skips
                 # its grant tiers (`auto_approve_tools`, app-own-server), which vouch
                 # for the caller rather than for the call's effect, so a grant that
@@ -1213,6 +1226,7 @@ async def _resolve_permission(
                     served_agent=effective_agent(provider),
                     **hook_gate_kwargs(event),
                     **_waiver_kwargs,
+                    **_reads_kwargs,
                     classifier_only=policy == ToolApprovalPolicy.READ_ONLY,
                 )
             if also_result.action == TOOL_DENY or tool_result.action == TOOL_AUTO_APPROVE:

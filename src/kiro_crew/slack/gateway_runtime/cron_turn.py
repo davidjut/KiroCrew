@@ -557,6 +557,9 @@ async def _cron_run_single(
                 ),
             ),
             on_tool_gate=_gate.note,
+            # The job's Reads, re-read per request like ``auto`` (``fire_approval_mode``),
+            # so a Bot grant that ends mid-turn falls back to the job's own Reads.
+            trust_reads=lambda: _fire_mode() == "trust_reads",
             on_complete=_note_complete,
             on_compaction=_note_compaction,
             fallback_models=configured_fallback_chain(),

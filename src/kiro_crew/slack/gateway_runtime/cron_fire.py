@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         effective_job_approval_mode,
         effective_wake_budget,
         inject_cron_run_ending_to_dashboard,
+        job_session_approval_policy,
         live,
         logger,
         provider_model_pin_refused,
@@ -54,6 +55,7 @@ if TYPE_CHECKING:
         redact_credentials,
         redact_exfiltration_urls,
         sel,
+        settle_job_session_policy,
         work_holders,
     )
 
@@ -1205,11 +1207,13 @@ async def _acquire_with_model_fallback(
             agent=agent_id,
             crew_agent=crew_agent,
             channel_id=job.channel,
-            approval_policy=effective_job_approval_mode(job.approval_mode),
+            approval_policy=job_session_approval_policy(job.approval_mode),
             model=job.model or None,
             extra_env=_cron_extra_env(job),
             cwd=cwd,
         )
+        # A retained session keeps an earlier fire's Trust otherwise.
+        settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted the instant the claim returns, BEFORE the rebind await below: a
         # hard Stop and a successor claim during that await cannot make the token
         # name the successor. See spec_hooks re-projection.
@@ -1247,10 +1251,11 @@ async def _acquire_with_model_fallback(
             agent=agent_id,
             crew_agent=crew_agent,
             channel_id=job.channel,
-            approval_policy=effective_job_approval_mode(job.approval_mode),
+            approval_policy=job_session_approval_policy(job.approval_mode),
             extra_env=_cron_extra_env(job),
             cwd=cwd,
         )
+        settle_job_session_policy(self.sessions, key, job.approval_mode)
         # Minted before the rebind await, as on the primary arm.
         _token = _claim_token(self.sessions, key)
         await asyncio.to_thread(note_stateless_run_session, key, client)
