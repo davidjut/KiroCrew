@@ -47,7 +47,11 @@ from kiro_crew.validation import (
     ValidationError,
     validate_tool_args,
 )
-from kiro_crew.work_vocab import WORK_REASON_STATUSES
+from kiro_crew.work_vocab import (
+    WORK_REASON_STATUSES,
+    coerce_deliverables,
+    merge_peer_deliverables,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState
@@ -63,6 +67,11 @@ def _already_filed(item: work_ledger.WorkItem, cleaned: dict[str, Any]) -> bool:
 
     The item is the authoritative record (rebuilt from the crew log), so this is
     the whole dedupe: a repeat read of an unchanged peer files nothing.
+
+    ``deliverables`` is not compared: a copy whose only difference is a row (one
+    it held before this hub carried rows) is the report already filed, and filing
+    it again would replay that report (a ``done`` clears a ``fail`` verdict). Its
+    rows come in with the next report that files.
     """
     return (
         item.last_report_at == cleaned.get("reported_at")
@@ -147,10 +156,10 @@ def _snapshot_report(
     """The peer worker's LATEST report as report fields plus its stamp, or ``None``.
 
     Worker fields are latest-value (RFC §2): the hub files the peer item's current
-    ``status``, ``summary``, ``artifacts``, ``pr`` and ``reason``, stamped with the
-    peer's ``last_report_at``, and never the event history. A snapshot older than
-    the hub's own ``last_report_at`` is not news. Statuses the worker passed through
-    between two hub reads are not kept.
+    ``status``, ``summary``, ``artifacts``, ``pr``, ``reason`` and ``deliverables``
+    rows, stamped with the peer's ``last_report_at``, and never the event history. A
+    snapshot older than the hub's own ``last_report_at`` is not news. Statuses the
+    worker passed through between two hub reads are not kept.
     """
     peer = payload.get("work_item")
     if not isinstance(peer, dict) or peer.get("status") is None:
@@ -163,7 +172,7 @@ def _snapshot_report(
         "summary": peer.get("summary") if isinstance(peer.get("summary"), str) else "",
         "reported_at": stamp,
     }
-    for name in ("artifacts", "pr"):
+    for name in ("artifacts", "pr", "deliverables"):
         if peer.get(name) is not None:
             row[name] = peer.get(name)
     if peer.get("reason") is not None and peer.get("status") in WORK_REASON_STATUSES:
@@ -173,7 +182,11 @@ def _snapshot_report(
 
 
 def _clean_report(row: dict[str, Any]) -> dict[str, Any] | None:
-    """*row* through the report route's own schema and redaction, or ``None``."""
+    """*row* through the report route's own schema and redaction, or ``None``.
+
+    The ``deliverables`` rows are read as the store reads its own, redacted, and each
+    ``ref`` checked as the report route checks one.
+    """
     fields = {k: row[k] for k in ("status", "summary", "artifacts", "pr", "reason") if k in row}
     if not fields.get("artifacts"):
         fields.pop("artifacts", None)
@@ -181,8 +194,12 @@ def _clean_report(row: dict[str, Any]) -> dict[str, Any] | None:
         # The peer's own report schema with the preview on, which ingest always is:
         # a ``reply`` the worker could file must be one the hub can file too.
         cleaned = validate_tool_args(fields, WORK_REPORT_REMOTE_DISPATCH_SCHEMA)
+        rows = coerce_deliverables(row.get("deliverables"))
+        if rows:
+            cleaned["deliverables"] = rows
         cleaned = crew_log_emit.safe_work_fields(cleaned)
-    except (ValidationError, crew_log_emit.WorkFieldError):
+        work_ledger._require_deliverables([r["ref"] for r in cleaned.get("deliverables", [])])
+    except (ValidationError, crew_log_emit.WorkFieldError, work_ledger.WorkLedgerError):
         return None
     cleaned["reported_at"] = row.get("reported_at")
     return cleaned
@@ -415,6 +432,11 @@ async def _file_one(
         reason=cleaned.get("reason"),
         summary=cleaned.get("summary"),
         artifacts=cleaned.get("artifacts") or {},
+        # The list the commit would hold.
+        deliverables=merge_peer_deliverables(
+            getattr(probe_item, "deliverables", None), cleaned.get("deliverables")
+        )
+        or None,
         pr=work_ledger.MAX_PR,
         last_report_at=_WIDEST_STAMP,
         received_at=_WIDEST_STAMP,
@@ -443,6 +465,7 @@ async def _file_one(
                 reason=cleaned.get("reason"),
                 reported_at=cleaned.get("reported_at"),
                 peer_event_id=peer_event_id,
+                deliverables=cleaned.get("deliverables"),
             )
         )
     except work_ledger.WorkLedgerError as exc:
@@ -470,6 +493,7 @@ async def _file_one(
                 reason=item.reason,
                 summary=item.summary,
                 artifacts=item.artifacts,
+                deliverables=item.deliverables or None,
                 pr=item.pr,
                 last_report_at=item.last_report_at,
                 received_at=item.received_at,

@@ -562,6 +562,21 @@ def merge_deliverables(held: Any, refs: Sequence[str], at: str) -> list[dict[str
     return (fresh + kept)[:WORK_MAX_DELIVERABLES]
 
 
+def merge_peer_deliverables(held: Any, peer_rows: Any) -> list[dict[str, Any]]:
+    """*held* with each peer row it does not hold added, as :func:`merge_deliverables` adds.
+
+    A row is held when *held* has its ``ref`` with the same ``at``, the peer report's
+    stamp. A new row keeps that ``at`` and takes the hub's next ``seq``, oldest first,
+    so the numbers keep rising when the item moves to a crew whose copy counts from 1.
+    """
+    rows = coerce_deliverables(held)
+    seen = {(row["ref"], row["at"]) for row in rows}
+    for row in reversed(coerce_deliverables(peer_rows)):
+        if (row["ref"], row["at"]) not in seen:
+            rows = merge_deliverables(rows, [row["ref"]], row["at"])
+    return rows
+
+
 def worker_statuses(remote_dispatch: bool) -> tuple[str, ...]:
     """The statuses a ``work_report`` may be written with, in declaration order."""
     if remote_dispatch:

@@ -26,6 +26,7 @@ from test_remote_dispatch_hub_ingest import (
     CREW,
     PEER_SLOT,
     StubCrew,
+    _deliverable_wakes,
     _read,
     _remote_item,
     _req,
@@ -424,6 +425,44 @@ def test_a_replacement_is_not_gated_by_the_retired_workers_clock(recorded, peer)
         await _read(peer)
         item = work_ledger.read_work_item(CONDUCTOR, item_id)
         assert item.status == "done" and item.pr == 5
+
+    asyncio.run(go())
+
+
+def test_a_replacements_deliverable_is_numbered_on_and_wakes_the_conductor(recorded, peer):
+    first, again = "2026-11-01T07:00:00+00:00", "2026-11-01T08:00:00+00:00"
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        peer.report(
+            "progress",
+            "one shot",
+            first,
+            deliverables=[{"seq": 1, "ref": "/tmp/a.png", "at": first}],
+        )
+        await _read(peer)
+        assert len(_deliverable_wakes(item_id)) == 1
+        await _down_for(peer, item_id, 31)
+        work_ledger.apply_remote_bind(
+            CONDUCTOR, item_id, worker_session_key=PEER_SLOT, worker_instance_id=CREW
+        )
+        peer.state = "connected"
+        peer.slots = [{"key": PEER_SLOT, "running": True}]
+        peer.work_item = {"item_id": item_id, "state": "open", "status": None}
+        peer.events = []
+        # The replacement's copy counts its rows from 1 again.
+        peer.report(
+            "progress",
+            "two shots",
+            again,
+            deliverables=[{"seq": 1, "ref": "/tmp/b.png", "at": again}],
+        )
+        await _read(peer)
+        rows = work_ledger.read_work_item(CONDUCTOR, item_id).deliverables
+        assert [(r["seq"], r["ref"]) for r in rows] == [(2, "/tmp/b.png"), (1, "/tmp/a.png")]
+        assert _deliverable_wakes(item_id) == [
+            f"[work-ledger wake] item={item_id} deliverable new=1 seq=2 status=progress"
+        ]
 
     asyncio.run(go())
 
