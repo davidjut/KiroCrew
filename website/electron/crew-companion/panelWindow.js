@@ -128,6 +128,7 @@ function openPanelWindow(petRect) {
   });
 
   panelWin.loadURL(companionPageUrl(baseUrl, "panel.html", credential));
+  // No `skipTransformProcessType`, as for the overlay: see assertHostStaysInDock.
   panelWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
   // "floating" rather than the companion's "modal-panel": the panel sits above
   // ordinary windows but below the companion, so the companion is never hidden
