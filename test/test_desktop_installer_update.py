@@ -13,6 +13,7 @@ host and nothing here starts a process or touches the network.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -629,6 +630,37 @@ class TestBootHandOff:
         assert boot["handoffs"] == []
         assert update_next_start.read().pending_apply_error == "the installer exited with 2"
         assert desktop.read_result() is None
+
+    @pytest.mark.parametrize("alive", [False, True])
+    def test_a_helper_that_ended_without_a_result_is_named_and_not_handed_off_again(
+        self, boot, monkeypatch, capsys, alive
+    ):
+        """Only the helper starts the gateway again, so one that ended is reported."""
+        from kiro_crew import cli_server_status
+
+        def refused(*_args, **_kwargs):
+            raise ConnectionRefusedError(111, "Connection refused")
+
+        update_next_start.arm("0.13.1")
+        desktop._result_path().write_text(
+            '{"version": "0.13.1", "phase": "started", "pid": 4242}', encoding="utf-8-sig"
+        )
+        boot["helper_alive"] = alive
+        monkeypatch.setattr("kiro_crew.cli_server.loopback_urlopen", refused)
+        with pytest.raises(SystemExit):
+            cli_server_status._status(argparse.Namespace(port=5476))
+        ended = "The installer helper (pid 4242) ended without a result for the update to 0.13.1."
+        lines = ["Kiro Crew gateway is not running.", *([] if alive else [f"  {ended}"])]
+        assert capsys.readouterr().out.splitlines() == [*lines, "  Start it with: kirocrew gateway"]
+        if alive:
+            # A helper still waiting or installing: the next start hands off as before.
+            with pytest.raises(SystemExit):
+                asyncio.run(update_boot_apply.apply_armed_update_at_boot())
+            assert len(boot["handoffs"]) == 1
+            return
+        assert asyncio.run(update_boot_apply.apply_armed_update_at_boot()) is False
+        assert boot["handoffs"] == []
+        assert update_next_start.read().pending_apply_error == ended
 
     def test_the_new_version_running_clears_the_arm(self, boot, monkeypatch):
         update_next_start.arm("0.13.1")

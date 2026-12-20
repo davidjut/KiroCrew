@@ -961,6 +961,9 @@ function Restart-Gateway {
 }
 $proc = $null
 $RunDir = $null
+# Finish overwrites this record, so one still in this phase names a helper that
+# ended without a result (ended_helper_error).
+try { [pscustomobject]@{ version = $Version; phase = 'started'; pid = $PID } | ConvertTo-Json -Compress | Set-Content -LiteralPath $ResultPath -Encoding UTF8 } catch { Log "start record not written: $_" }
 try {
   Log "waiting for pids $($WaitPids -join ',') to exit"
   $deadline = (Get-Date).AddSeconds($WaitSecs)
@@ -1333,11 +1336,37 @@ def hand_off(
     return pid
 
 
+def _ended_helper(result: dict[str, Any]) -> str | None:
+    """For the helper's start record: the failure once its pid is gone, else ``None``."""
+    from kiro_crew import platform_compat
+
+    pid = result.get("pid")
+    if not isinstance(pid, int) or platform_compat.pid_exists(pid):
+        return None
+    return (
+        f"The installer helper (pid {pid}) ended without a result for the update to "
+        f"{result.get('version')}."
+    )
+
+
+def ended_helper_error(version: str) -> str | None:
+    """The failure of a helper for *version* that ended before it wrote its result."""
+    result = read_result()
+    if not result or result.get("version") != version or result.get("phase") != "started":
+        return None
+    return _ended_helper(result)
+
+
 def result_error_for(version: str) -> str | None:
-    """The helper's failure for *version*, or ``None`` when it did not fail for it."""
+    """The helper's failure for *version*, or ``None`` when it did not fail for it.
+
+    A start record counts only once its helper is gone (:func:`ended_helper_error`).
+    """
     result = read_result()
     if not result or result.get("version") != version or result.get("ok") is True:
         return None
+    if result.get("phase") == "started":
+        return _ended_helper(result)
     error = result.get("error")
     return error if isinstance(error, str) and error else "The desktop update did not install."
 
@@ -1353,6 +1382,7 @@ __all__ = [
     "app_settings_path",
     "desktop_app_running",
     "desktop_channel",
+    "ended_helper_error",
     "externally_managed",
     "fetch_feed",
     "hand_off",
