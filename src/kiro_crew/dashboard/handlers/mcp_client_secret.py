@@ -63,24 +63,36 @@ def _target(name: str) -> tuple[str, str, str] | str | None:
     key some scope file holds (``team/remote`` for the row ``team-remote``). A raw key
     is refused when its row folds several keys, or when its own entry names another
     OAuth client than its row: the agent config may hold a server of its own under the
-    alias. Blocking."""
+    alias. An override-only entry under the alias (the ``disabledTools`` a tool toggle
+    writes) launches nothing, so it does not take the alias from the raw key. Blocking."""
+    from kiro_crew.mcp_cleanup import mcp_entry_is_registry_governed
     from kiro_crew.mcp_discovery import (  # circular import
         _load_mcp_json,
         _server_from_spec,
         list_servers,
     )
+    from kiro_crew.mcp_utils import mcp_server_alias
 
     servers = list_servers()
     exact = [s for s in servers if s.name == name]
+    keys = _load_mcp_json()
+    alias = mcp_server_alias(name)
+    stub = keys.get(alias) if alias != name else None
+    if (
+        isinstance(stub, dict)
+        and not (stub.get("command") or stub.get("url"))
+        and not mcp_entry_is_registry_governed(stub)
+    ):
+        keys = {k: v for k, v in keys.items() if k != alias}
     try:
-        matches = exact or _mcp._rows_for_config_key(servers, name)
+        matches = exact or _mcp._rows_for_config_key(servers, name, keys)
     except _mcp.AmbiguousServerKey as exc:
         return str(exc)
     for server in matches:
         if isinstance(server.url, str) and server.url and server.client_id:
             target = server.url, server.client_id, getattr(server, "oauth_issuer", "") or ""
             if not exact:
-                spec = _load_mcp_json().get(name)
+                spec = keys.get(name)
                 own = _server_from_spec(name, spec, "mcp.json") if isinstance(spec, dict) else None
                 if own is None or (own.url, own.client_id, own.oauth_issuer) != target:
                     return f"server {name!r} is listed as {server.name!r}, another OAuth client"

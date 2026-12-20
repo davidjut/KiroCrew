@@ -1185,7 +1185,9 @@ one (`test/test_mcp_probe_stale_error.py`).
   name or, as the probe route does, a raw key some scope file holds (refusing a
   raw key whose row folds several keys and holds none under its own name, or
   whose own entry names another OAuth client than its row, with 409
-  `mcp_server_name_ambiguous`), and
+  `mcp_server_name_ambiguous`; an override-only entry under the alias, such as
+  the `disabledTools` a tool toggle writes, does not count as the row's own
+  key), and
   takes its url, client id and `oauth.issuer` from config, so a request cannot
   name another client, and `target` (the row's `clientSecretTarget`, a digest of
   the three) must still match them, so a row drawn before the config changed is

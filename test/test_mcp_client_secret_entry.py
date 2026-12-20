@@ -399,6 +399,31 @@ class TestRoutes:
         assert store.load(url, _CLIENT_ID, "") is None
 
     @pytest.mark.asyncio
+    async def test_a_tool_override_under_the_alias_leaves_the_raw_key_its_row(
+        self, configured, monkeypatch
+    ):
+        import kiro_crew.mcp_discovery as disc
+
+        # A tool toggle on the ``team-remote`` row wrote a ``disabledTools``-only entry
+        # under the alias; it launches nothing, so ``team/remote`` still names the row.
+        url = _URL + "/team"
+        configured.append(SimpleNamespace(name="team-remote", url=url, client_id=_CLIENT_ID))
+        keys = {
+            "team-remote": {"disabledTools": ["write"]},
+            "team/remote": {"url": url, "oauth": {"clientId": _CLIENT_ID}},
+        }
+        monkeypatch.setattr(disc, "_load_mcp_json", lambda: keys)
+        sent = {"name": "team/remote", "target": store.target_id(url, _CLIENT_ID, "")}
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "vault")
+        resp = await handler.api_mcp_client_secret_clear(_request(sent))
+        assert (resp.status, _payload(resp)["clientSecret"]) == (200, "none")
+        # An alias entry that launches a server of its own still keeps the alias.
+        keys["team-remote"] = {"url": url, "oauth": {"clientId": _CLIENT_ID}}
+        resp = await handler.api_mcp_client_secret_set(_request({**sent, "secret": _SECRET}))
+        assert (resp.status, _payload(resp)["code"]) == (404, "not_a_preregistered_client")
+
+    @pytest.mark.asyncio
     async def test_a_raw_key_listed_as_another_clients_row_is_refused(
         self, configured, monkeypatch
     ):
