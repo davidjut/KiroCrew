@@ -171,6 +171,57 @@ def test_after_a_colon_only_an_unquoted_value_is_read_up_to_a_colon() -> None:
         assert redact(text)[0] == text
 
 
+@pytest.mark.parametrize("drive", ["$env:", "$Env:", "$ENV:"])
+def test_a_quoted_value_set_on_the_environment_drive_is_masked(drive: str) -> None:
+    value = "FAKEfake0000TESTtest1111"
+    for quote in ("'", '"'):
+        text = f"{drive}API_KEY={quote}{value}{quote}; ./deploy.ps1"
+        assert redact(text)[0] == f"{drive}API_KEY={quote}{TAG}{quote}; ./deploy.ps1"
+    # The same command inside a tool call's JSON arguments.
+    args = json.dumps({"command": f'{drive}API_KEY="{value}"'})
+    assert redact(args)[0] == json.dumps({"command": f'{drive}API_KEY="{TAG}"'})
+    # A variable is not a written value.
+    variable = f'{drive}GH_TOKEN="$env:GITHUB_TOKEN"'
+    for text in (f'{drive}API_KEY="$secret"', variable, json.dumps({"command": variable})):
+        assert redact(text)[0] == text
+    # PowerShell expands nothing in single quotes: a ``$`` there is written.
+    text = f"{drive}DB_PASSWORD='$3cr!tPa55w0rdFAKE'"
+    assert redact(text)[0] == f"{drive}DB_PASSWORD='{TAG}'"
+    # A quote PowerShell escapes inside the value (``''``, ``""``, a backtick) is part of it.
+    for written, masked in (
+        ("'FAKEab''cdTEST1111'", f"'{TAG}'"),
+        ('"FAKEab`"cdTEST1111"', f'"{TAG}"'),
+        ('"FAKEab""cdTEST1111"', f'"{TAG}"'),
+        ('"`"Zq9vLm2Rt7XwFAKE"', f'"{TAG}"'),
+        ('"`$Zq9vLm2Rt7XwFAKE"', f'"{TAG}"'),
+        ("'`Zq9vLm2Rt7XwFAKE'", f"'{TAG}'"),
+    ):
+        assert redact(f"{drive}DB_PASSWORD={written}")[0] == f"{drive}DB_PASSWORD={masked}"
+    # The same escaped quotes inside a tool call's JSON arguments, a short first part too.
+    masked_args = json.dumps({"command": f'{drive}DB_PASSWORD="{TAG}"'})
+    for written in ('"FAKEab""cdTEST1111"', '"FAKEab`"cdTEST1111"', '"ab""Zq9vLm2Rt7XwFAKE"'):
+        args = json.dumps({"command": f"{drive}DB_PASSWORD={written}"})
+        assert redact(args)[0] == masked_args
+    # An assignment inside a command string is read.
+    nested = f"pwsh -Command \"{drive}API_KEY='{value}'; ./run.ps1\""
+    assert redact(nested)[0] == f"pwsh -Command \"{drive}API_KEY='{TAG}'; ./run.ps1\""
+    # The drive's quote right after the ``=``, or right after the value's opening quote,
+    # closes the string the drive sits in: no value there.
+    closing = f'lines.append("{drive}GITHUB_TOKEN=" + token + ";")'
+    opening = f'lines.append("{drive}GITHUB_TOKEN=\'" + token + "\'")'
+    for text in (
+        f'Write-Host "{drive}PASSWORD=" + $pw + " done"',
+        f"Write-Output '{drive}API_KEY='; Write-Output 'ready'",
+        closing,
+        json.dumps({"command": closing}),
+        f'cmd = "{drive}API_KEY=\'" + api_key + "\'"',
+        f"cmd = '{drive}API_KEY=\"' + key + '\"'",
+        opening,
+        json.dumps({"command": opening}),
+    ):
+        assert redact(text)[0] == text
+
+
 @pytest.mark.parametrize(
     ("inner", "masked"),
     [

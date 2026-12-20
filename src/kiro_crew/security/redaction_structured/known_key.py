@@ -17,7 +17,8 @@ The input the key sits in decides how the value is read:
   blanks, optional ``export``/``set``/``setx``/``declare`` word, YAML ``- ``, Markdown
   ``*``), separator ``=`` or ``:``; ``KEY=value`` glued after a blank, ``;``, ``&``,
   ``|``, ``(``, ``,``, a quote, ``[`` or ``{``, or after ``:`` (a log line's
-  ``LEVEL:logger:`` lead), an unquoted value only, which also ends at a ``:``;
+  ``LEVEL:logger:`` lead), an unquoted value only (after PowerShell's ``$env:`` drive a
+  quoted one too), which also ends at a ``:``;
   ``KEY = value`` after a blank on a longer line; or, for a gate that reads a fixed
   shape (``aws_secret_40``, ``b64_run``), ``KEY: value`` or ``KEY=value`` anywhere on a
   line (a table cell ``| *SecretAccessKey:* ...``, a URL query, an HTML element's text
@@ -84,7 +85,9 @@ _COLON_STOPS = _INLINE_STOPS | frozenset(":")
 # Glued after a ``:``, a value starting with one of these is not read: a quoted one there is
 # a binding or a pattern (``:api-key="apiKey"``, ``s:token="[^"]*":...:``), ``=>`` is a
 # Ruby hash key (``{:password=>pw}``) and ``=|`` ends a search's alternative
-# (``grep -E 'ERROR:db:password=|ERROR:db:token='``).
+# (``grep -E 'ERROR:db:password=|ERROR:db:token='``). A quote after PowerShell's ``$env:``
+# drive is read unless a ``$`` follows a double quote or the string the drive sits in
+# closes at that quote or right after it (:func:`_quoted_on_the_env_drive`).
 _AFTER_COLON_UNREAD = frozenset(">|\"'\\")
 # An unquoted value holding one of these is an expression (a call, an index, a block).
 _CODE_CHARS = frozenset("()[]{}")
@@ -277,21 +280,32 @@ def _closes(rd: _Reader, e: int, closer: str) -> bool:
 
 
 def _literal_gate(
-    rd: _Reader, vs: int, closer: str, key: str, context: str = _CODE
+    rd: _Reader, vs: int, closer: str, key: str, context: str = _CODE, powershell: bool = False
 ) -> tuple[int, int, str] | None:
-    """A written credential value after a credential label (gate ``secret_literal``)."""
+    """A written credential value after a credential label (gate ``secret_literal``). In a
+    *powershell* string a doubled quote (``''``, ``""``, ``\\"\\"`` in JSON) and, in double
+    quotes, a backtick and the character after it on its line (the whole ``\\"`` of an
+    escaped quote) are part of the value, and a leading ``$(`` or backtick starts no shell
+    substitution; one that never closes is read as any other quoted value."""
     text, n = rd.orig, rd.n
     if closer:
         e = vs
         while True:
             ch = rd.raw(e)
-            if ch in ("", "\n", "\r") or e - vs > LITERAL_MAX or _closes(rd, e, closer):
+            if ch in ("", "\n", "\r") or e - vs > LITERAL_MAX:
                 break
-            e += 1
+            if powershell and _closes(rd, e, closer) and _closes(rd, e + len(closer), closer):
+                e += 2 * len(closer)
+            elif powershell and ch == "`" and closer.endswith('"') and rd.raw(e + 1) not in "\n\r":
+                e += 1 + (len(closer) if _closes(rd, e + 1, closer) else 1)
+            elif _closes(rd, e, closer):
+                break
+            else:
+                e += 1
         if not _closes(rd, e, closer):
-            return None
+            return _literal_gate(rd, vs, closer, key, context) if powershell else None
         value = text[vs:e]
-        if value.startswith(("$(", "`")):
+        if not powershell and value.startswith(("$(", "`")):
             return None
     else:
         e = vs
@@ -335,11 +349,17 @@ def _literal_gate(
 
 
 def _gate(
-    rd: _Reader, vs: int, gate: str, closer: str, key: str = "", context: str = _CODE
+    rd: _Reader,
+    vs: int,
+    gate: str,
+    closer: str,
+    key: str = "",
+    context: str = _CODE,
+    powershell: bool = False,
 ) -> tuple[int, int, str] | None:
     text, n = rd.orig, rd.n
     if gate == "secret_literal":
-        return _literal_gate(rd, vs, closer, key, context)
+        return _literal_gate(rd, vs, closer, key, context, powershell)
     if gate == "aws_secret_40":
         e = run_end(text, vs, B64STD, SECRET_LEN + 1)
         if e == n and not rd.final:
@@ -380,17 +400,20 @@ _QUOTED_GATES = frozenset({"aws_secret_40", "secret_literal"})
 
 
 def _value_after_sep(
-    rd: _Reader, j: int, gate: str, key: str = "", context: str = _CODE
+    rd: _Reader, j: int, gate: str, key: str = "", context: str = _CODE, powershell: bool = False
 ) -> tuple[int, int, str] | None:
     """Read an optional quote, then gate the value."""
     ch = rd.at(j)
     # The value closes on its opening quote as written (``"`` on ``"``, ``＂`` on ``＂``).
     if ch and ch in _QUOTES:
-        return _gate(rd, j + 1, gate, rd.raw(j) if gate in _QUOTED_GATES else "", key)
+        closer = rd.raw(j) if gate in _QUOTED_GATES else ""
+        return _gate(rd, j + 1, gate, closer, key, powershell=powershell)
     if ch == "\\" and rd.at(j + 1) == '"':
         # An escaped quote closes the value too: the escape stays with it.
         closer = rd.raw(j) + rd.raw(j + 1)
-        return _gate(rd, j + 2, gate, closer if gate in _QUOTED_GATES else "", key)
+        return _gate(
+            rd, j + 2, gate, closer if gate in _QUOTED_GATES else "", key, powershell=powershell
+        )
     return _gate(rd, j, gate, "", key, context)
 
 
@@ -463,6 +486,32 @@ def _ends_a_group_opener(text: str, ks: int) -> bool:
     while i >= 0 and (text[i] in "-^" or (text[i].isascii() and text[i].isalpha())):
         i -= 1
     return i >= 1 and text[i - 1 : i + 1] == "(?"
+
+
+def _quoted_on_the_env_drive(rd: _Reader, ks: int, ke: int) -> bool:
+    """Whether the ``:`` before a key ends PowerShell's ``$env`` drive (``$Env``, ``$ENV``)
+    and the value after its ``=`` is quoted (``$env:API_KEY='...'``): a string PowerShell
+    sets an environment variable to is quoted, as ``export API_KEY='...'`` may be. A
+    double-quoted value starting with ``$`` is taken as a variable (``"$env:OTHER"``), not a
+    written one; PowerShell expands nothing in single quotes. The quote the drive is glued
+    after, written again right after the ``=`` or right after the value's opening quote,
+    closes the string the drive sits in (``"$env:PASSWORD=" + pw``,
+    ``"$env:API_KEY='" + key``), as for a key glued after a quote."""
+    ds = ks - 5
+    if ds < 0 or ascii_lower(rd.text[ds : ks - 1]) != "$env":
+        return False
+    after = rd.at(ke + 1)
+    if after == "\\" and rd.at(ke + 2) == '"':
+        opener = 2
+    elif after in ("'", '"'):
+        opener = 1
+    else:
+        return False
+    if after != "'" and rd.at(ke + 1 + opener) == "$":
+        return False
+    return not ds or not any(
+        _closes_its_string(rd.text, ds, e, rd.text[ds - 1]) for e in (ke, ke + opener)
+    )
 
 
 def _read_input(
@@ -548,12 +597,15 @@ def _read_input(
         and nxt == "="
         and rd.at(ke + 1) != "="
         and not (
-            prev == ":" and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+            prev == ":"
+            and (rd.at(ke + 1) in _AFTER_COLON_UNREAD or _ends_a_group_opener(text, ks))
+            and not _quoted_on_the_env_drive(rd, ks, ke)
         )
         and not _closes_its_string(text, ks, ke, prev)
     ):
         context = _LITERAL if prev == ";" else (_AFTER_COLON if prev == ":" else _INLINE)
-        found = _value_after_sep(rd, ke + 1, gate, key, context)
+        powershell = prev == ":" and _quoted_on_the_env_drive(rd, ks, ke)
+        found = _value_after_sep(rd, ke + 1, gate, key, context, powershell)
         if found is not None:
             return found
         # No value glued to the ``=``: the later readers (``KEY = value``, a fixed-shape
