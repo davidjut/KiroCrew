@@ -21665,6 +21665,7 @@
     "preview_expiry": "プレビューは {{time}} に期限切れになります。その後は再度プレビューしてください。",
     "previous": "前のページ",
     "removed": "この記憶を忘れます。",
+    "removed_record": "削除済み",
     "replace": "検索と置換",
     "replace_hint": "テキストとJSONの文字列値を更新します。キー、出典、適用範囲は保持されます。",
     "replace_title": "選択した記憶を編集",
@@ -21696,6 +21697,8 @@
     "restore_version": "「{{value}}」に戻す",
     "restore_title": "以前のバージョンを復元",
     "restore_hint": "復元すると、この値が新しいバージョンとして保存されます。以前のバージョンは履歴に残ります。",
+    "restore_removed_hint": "提案された値がこの記憶の値として保存され、記憶は再び一覧に表示されます。",
+    "restore_removed_title": "この記憶を元に戻す",
     "restored": "復元されたバージョン",
     "restore_now": "現在",
     "restore_after": "復元後"

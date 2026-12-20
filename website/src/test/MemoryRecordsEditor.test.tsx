@@ -832,3 +832,29 @@ it('offers Recall on a named store with no owner when the caller allows it', asy
   fireEvent.click(recall)
   await waitFor(() => expect(api.memoryRecall).toHaveBeenCalledWith('checklist', 'legacy-team'))
 })
+
+it('reviews a removed record’s pending proposal by restoring it, with its edits held back', async () => {
+  const removed = record(0, { removed: true, metadata: { pending_conflicts: 1, revision: 3 } })
+  records = [removed]
+  api.memoryRecordHistory.mockResolvedValue({ current_revision: 3, has_more: false, entries: [
+    { id: 5, revision: 4, base_revision: 3, status: 'conflict', operation: 'update', source: 'consolidation', before_json: JSON.stringify({ value_json: removed.value_json, is_deleted: 1 }), after_json: JSON.stringify({ value_json: JSON.stringify('A proposed value'), is_deleted: 0 }), metadata_json: '{}', created_at: '2026-09-07T12:00:00Z' },
+    { id: 2, revision: 2, base_revision: 1, status: 'accepted', operation: 'correct', source: 'user_explicit', before_json: null, after_json: JSON.stringify({ value_json: JSON.stringify('An older value') }), metadata_json: '{}', created_at: '2026-09-01T12:00:00Z' },
+  ] })
+  api.memoryEditPreview.mockResolvedValue({ preview_id: 'restore-preview', expires_at: '2026-12-31T12:00:00Z', matched_count: 1, changed_count: 1, unchanged_count: 0, entries: [{ before: removed, after: record(0), operation: 'restore' }], preview_offset: 0, preview_limit: 25, preview_has_more: false, warnings: [] })
+  mount()
+  expect(await screen.findByText('Removed')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Edit' })).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Review proposals (1)' }))
+  const detail = screen.getByRole('dialog', { name: 'Memory details' })
+  // The dialog fades in: wait for it, as the detail test above does.
+  await waitFor(() => expect(within(detail).getByText('Removed')).toBeVisible())
+  expect(within(detail).getByRole('button', { name: 'Forget' })).toBeDisabled()
+  const proposal = (await within(detail).findByText('Proposed change')).closest('details')!
+  // Only its proposal brings it back: no older version is offered.
+  expect(within(detail).queryByRole('button', { name: /^Restore “/, hidden: true })).toBeNull()
+  fireEvent.click(within(proposal).getByRole('button', { name: 'Use proposed value' }))
+  // A removed record takes its proposal as a restore: the server reads the proposal itself.
+  await waitFor(() => expect(api.memoryEditPreview).toHaveBeenCalledExactlyOnceWith('default', { items: [{ kind: 'fact', id: removed.id, revision: removed.revision }] }, { type: 'restore', revision_id: 5 }))
+  const restore = screen.getByRole('dialog', { name: 'Bring back this memory' })
+  await waitFor(() => expect(within(restore).getByText('The proposed value is saved as this memory’s value, and the memory is listed again.')).toBeVisible())
+})

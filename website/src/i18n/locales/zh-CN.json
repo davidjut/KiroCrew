@@ -21665,6 +21665,7 @@
     "preview_expiry": "预览在 {{time}} 过期，过期后请重新预览。",
     "previous": "上一页",
     "removed": "这条记忆将被遗忘。",
+    "removed_record": "已移除",
     "replace": "查找并替换",
     "replace_hint": "更新文本和 JSON 字符串值，保留键名、来源与作用范围。",
     "replace_title": "编辑所选记忆",
@@ -21696,6 +21697,8 @@
     "restore_version": "恢复为“{{value}}”",
     "restore_title": "恢复较早的版本",
     "restore_hint": "恢复会把这个值保存为新版本。较早的版本仍保留在历史中。",
+    "restore_removed_hint": "建议值会保存为这条记忆的值，这条记忆会重新出现在列表中。",
+    "restore_removed_title": "找回这条记忆",
     "restored": "已恢复的版本",
     "restore_now": "当前",
     "restore_after": "恢复后"

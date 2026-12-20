@@ -22697,6 +22697,7 @@
     "preview_expiry": "La vista previa vence a las {{time}}. Vuelve a generarla después.",
     "previous": "Página anterior",
     "removed": "Se olvidará este recuerdo.",
+    "removed_record": "Eliminado",
     "replace": "Buscar y reemplazar",
     "replace_hint": "Actualiza texto y valores de cadena JSON. Conserva las claves, el origen y el ámbito.",
     "replace_title": "Editar recuerdos seleccionados",
@@ -22728,6 +22729,8 @@
     "restore_version": "Restaurar «{{value}}»",
     "restore_title": "Restaurar una versión anterior",
     "restore_hint": "Al restaurar, este valor se guarda como una versión nueva. Las versiones anteriores siguen en el historial.",
+    "restore_removed_hint": "El valor propuesto se guarda como el valor de este recuerdo, y el recuerdo vuelve a aparecer en la lista.",
+    "restore_removed_title": "Recuperar este recuerdo",
     "restored": "Versión restaurada",
     "restore_now": "Ahora",
     "restore_after": "Tras restaurar"

@@ -22697,6 +22697,7 @@
     "preview_expiry": "L'aperçu expire à {{time}}. Prévisualisez à nouveau après expiration.",
     "previous": "Page précédente",
     "removed": "Ce souvenir sera oublié.",
+    "removed_record": "Supprimé",
     "replace": "Rechercher et remplacer",
     "replace_hint": "Modifie le texte et les valeurs textuelles JSON. Les clés, la source et la portée sont conservées.",
     "replace_title": "Modifier les souvenirs sélectionnés",
@@ -22728,6 +22729,8 @@
     "restore_version": "Restaurer « {{value}} »",
     "restore_title": "Restaurer une version antérieure",
     "restore_hint": "La restauration enregistre cette valeur comme une nouvelle version. Les versions antérieures restent dans l'historique.",
+    "restore_removed_hint": "La valeur proposée est enregistrée comme valeur de ce souvenir, et le souvenir réapparaît dans la liste.",
+    "restore_removed_title": "Rétablir ce souvenir",
     "restored": "Version restaurée",
     "restore_now": "Maintenant",
     "restore_after": "Après restauration"

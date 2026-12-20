@@ -22181,6 +22181,7 @@
     "preview_expiry": "Die Vorschau läuft um {{time}} ab. Danach eine neue Vorschau erstellen.",
     "previous": "Vorherige Seite",
     "removed": "Diese Erinnerung wird vergessen.",
+    "removed_record": "Entfernt",
     "replace": "Suchen und ersetzen",
     "replace_hint": "Ändert Text und JSON-Zeichenfolgen. Schlüssel, Quelle und Geltungsbereich bleiben erhalten.",
     "replace_title": "Ausgewählte Erinnerungen bearbeiten",
@@ -22212,6 +22213,8 @@
     "restore_version": "„{{value}}“ wiederherstellen",
     "restore_title": "Frühere Version wiederherstellen",
     "restore_hint": "Beim Wiederherstellen wird dieser Wert als neue Version gespeichert. Frühere Versionen bleiben im Verlauf.",
+    "restore_removed_hint": "Der vorgeschlagene Wert wird als Wert dieser Erinnerung gespeichert, und die Erinnerung erscheint wieder in der Liste.",
+    "restore_removed_title": "Diese Erinnerung zurückholen",
     "restored": "Wiederhergestellte Version",
     "restore_now": "Jetzt",
     "restore_after": "Nach dem Wiederherstellen"
