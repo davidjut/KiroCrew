@@ -63,6 +63,18 @@ def workflows_on(orch: Any) -> bool:
     return kas_workflows_enabled(live.snapshot() or orch._cfg)
 
 
+def relay_mode(orch: Any) -> bool:
+    """Whether the built-in Slack runs over the Kiro relay (``slack.transport: relay``).
+
+    Then every Slack channel server does too (:mod:`kiro_crew.channel_host.slack_relay`).
+    """
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
+
+    return bool(getattr(orch, "_slack_enabled", False)) and (
+        getattr(orch, "_slack_transport", "") == SLACK_TRANSPORT_RELAY
+    )
+
+
 def preview_at_start() -> bool:
     """Whether this gateway started with the ``slack_v2`` switch on and in force."""
     return started_with_preview
@@ -198,6 +210,29 @@ async def start_channel_host(
         name: entry_fingerprint(raw) for name, raw in cfg.servers.items() if isinstance(raw, dict)
     }
     home = data_home()
+    relay = None
+    if relay_mode(orch):
+        from kiro_crew.channel_host.slack_relay import BotRelay, relay_entry, without_own_app
+
+        # Every Slack entry goes through the relay's shared app, never its own.
+        allowed = [without_own_app(s) if relay_entry(s) else s for s in allowed]
+        if any(relay_entry(s) for s in allowed):
+
+            async def admitted() -> bool | None:
+                # The relay door's own workspace gate, run once before any content
+                # leaves; a Bot may be first to call, before any event came in.
+                door = getattr(orch, "_slack_relay_door", None)
+                return False if door is None else await door._workspace_validated()
+
+            # Off the loop: each journal is read back from disk.
+            relay = await asyncio.to_thread(
+                BotRelay, allowed, home / STATE_DIRNAME, admitted=admitted
+            )
+            await relay.start()
+            # shortcut: a relayed event that lands between the relay door's start
+            # and this line goes to the built-in Slack; set this before that door
+            # opens if a Bot's channel must never be answered there.
+            orch._bot_slack_relay = relay
     host_grants = grant_facades(allowed, str(home))
 
     def resolve_env(env: dict[str, str]) -> dict[str, str]:
@@ -306,6 +341,12 @@ async def start_channel_host(
         slot = state.get_slot(slot_key_for(session_key)) if state is not None else None
         return slot.task if slot is not None and slot.turn_running else None
 
+    # Passed only in relay mode, so a host built otherwise is built as before.
+    host_kwargs: dict[str, Any] = (
+        {"host_env": {name: relay.env_for(name) for name in relay.keys}}
+        if relay is not None
+        else {}
+    )
     host = ChannelHost(
         allowed,
         home / STATE_DIRNAME,
@@ -315,6 +356,7 @@ async def start_channel_host(
         bot_permitted,
         stop,
         turn=running_turn,
+        **host_kwargs,
     )
 
     async def _run() -> None:
@@ -352,6 +394,10 @@ async def stop_channel_host(orch: Any) -> None:
     if task is not None and not task.done():
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    relay = getattr(orch, "_bot_slack_relay", None)
+    if relay is not None:
+        orch._bot_slack_relay = None
+        await relay.stop()
     host_entries = {}
     host_denied = frozenset()
     host_grants = {}

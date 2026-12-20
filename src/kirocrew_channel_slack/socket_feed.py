@@ -65,6 +65,9 @@ CLOCK_SKEW_S = 5.0
 # by newer activity is not re-read; the log says backfill_thread_dropped. Raise
 # it, or keep a durable per-thread mark file, if bots work in more threads at once.
 BACKFILL_THREADS = 200
+#: The ``via`` of a relayed envelope the gateway read back from its own file after a
+#: restart (``relay_feed``): not read from Slack, so its row is never live.
+REPLAY_VIA = "relay-replay"
 #: Conversation kinds listed for the start window. Private channels and group DMs
 #: need groups:read / mpim:read, which the app may not hold.
 SEED_TYPES = "public_channel,im"
@@ -314,10 +317,13 @@ class SocketFeed:
                     continue  # a line cut by kill -9 mid-write; its envelope was never acked
         self._loading = False
         self.seq = max([start_seq] + [int(r["update_id"]) for r in self._rows])
-        self.client = SocketModeClient(
-            app_token=app_token, web_client=web, on_message_listeners=[self._on_raw]
-        )
-        self.client.socket_mode_request_listeners.append(self._on_request)
+        #: No app token, no socket: the relay feed (``relay_feed``) hands envelopes in.
+        self.client: SocketModeClient | None = None
+        if app_token:
+            self.client = SocketModeClient(
+                app_token=app_token, web_client=web, on_message_listeners=[self._on_raw]
+            )
+            self.client.socket_mode_request_listeners.append(self._on_request)
 
     def _remember(self, row: dict[str, Any]) -> None:
         self._rows.append(row)
@@ -352,11 +358,12 @@ class SocketFeed:
     def take(self, key: str, message: dict[str, Any], via: str = "socket") -> bool:
         """Journal one message unless its key was seen. True when it was new.
 
-        *via* (socket, retry or backfill) is kept in the journal row, for audits.
-        Every row taken is live for as long as this process runs: each caller hands
-        over what it read from Slack itself, over the socket or the Web API, and the
-        key check above keeps a message whose row the journal holds from being
-        taken again.
+        *via* (socket, retry, backfill, relay or relay-replay) is kept in the journal
+        row, for audits. Every row taken is live for as long as this process runs:
+        each caller hands over what it read from Slack itself, over the socket or the
+        Web API, and the key check above keeps a message whose row the journal holds
+        from being taken again. :data:`REPLAY_VIA` is the one exception: a relayed
+        envelope the gateway read back from its own file, not from the relay.
         """
         with self._lock:
             if key in self._keys:
@@ -369,17 +376,26 @@ class SocketFeed:
                     os.fsync(fh.fileno())
             self.seq += 1
             self._remember(row)
-            self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
+            if via != REPLAY_VIA:
+                self._live[self.seq] = json.dumps(message, sort_keys=True)  # by update_id
             return True
 
     def _on_request(self, client: BaseSocketModeClient, req: SocketModeRequest) -> None:
+        # An envelope Slack sent again is taken like a first delivery: when the ack
+        # of the first never reached Slack, this is the only copy. One whose first
+        # delivery was journaled has a known key and is not taken.
+        self.take_envelope(req.type, req.payload, "retry" if req.retry_attempt else "socket")
+        # Acked only after the journal write: a crash before this line makes Slack retry.
+        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+
+    def take_envelope(self, kind: str, payload: dict[str, Any], via: str) -> None:
+        """Journal the rows of one Slack envelope (``events_api`` or ``interactive``)."""
         rows: list[tuple[str, dict[str, Any]]] = []
-        if self.team_id and _envelope_team(req.type, req.payload) != self.team_id:
-            self.log("socket_event_other_workspace", kind=req.type)
-            client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+        if self.team_id and _envelope_team(kind, payload) != self.team_id:
+            self.log("socket_event_other_workspace", kind=kind)
             return
-        if req.type == "events_api":
-            event = req.payload.get("event") or {}
+        if kind == "events_api":
+            event = payload.get("event") or {}
             if event.get("type") == "message":
                 self._note_channel_type(
                     str(event.get("channel") or ""), str(event.get("channel_type") or "")
@@ -389,18 +405,12 @@ class SocketFeed:
                 got[1]["is_bot"] = self._is_bot_user(str(got[1]["user"]))
             if got is not None and not self._own_title(got[1]):
                 rows.append(got)
-        elif req.type == "interactive":
-            rows = interactive_updates(req.payload)
-        # An envelope Slack sent again is taken like a first delivery: when the ack
-        # of the first never reached Slack, this is the only copy. One whose first
-        # delivery was journaled has a known key and is not taken.
-        via = "retry" if req.retry_attempt else "socket"
+        elif kind == "interactive":
+            rows = interactive_updates(payload)
         for row in rows:
-            # Cached names only: the ack below must not wait on a lookup.
+            # Cached names only: the ack must not wait on a lookup.
             new = self.take(row[0], self._with_names(row[1], wait_s=0.0), via)
-            self.log("socket_event", kind=row[1]["kind"], new=new, retry=req.retry_attempt)
-        # Acked only after the journal write: a crash before this line makes Slack retry.
-        client.send_socket_mode_response(SocketModeResponse(envelope_id=req.envelope_id))
+            self.log("socket_event", kind=row[1]["kind"], new=new, via=via)
 
     def _own_title(self, msg: dict[str, Any]) -> bool:
         if msg.get("kind") != "title":
@@ -735,7 +745,9 @@ class SocketFeed:
             atomic_write(self.journal, "".join(json.dumps(r) + "\n" for r in keep))
 
     def start(self) -> None:
-        self.client.connect()
+        if self.client is not None:
+            self.client.connect()
 
     def stop(self) -> None:
-        self.client.close()
+        if self.client is not None:
+            self.client.close()

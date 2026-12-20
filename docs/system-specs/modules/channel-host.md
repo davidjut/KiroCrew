@@ -108,6 +108,37 @@ default, the pure wheel, Windows, a source checkout) the Python server runs, so 
 entry's `command` is the same everywhere. The build stays opt-in until it has run
 against real Slack on each platform wheel.
 
+### Over the Kiro relay
+
+With `slack.transport: relay` (`channel_host/boot.py` `relay_mode`) every Slack entry
+(`channel_type` `slack`, `CHANNEL_REAL=1`) runs through the relay's shared app, never its
+own (`channel_host/slack_relay.py`; RFC
+[slack-relay-team-channels §8](../../request-for-change/rfc-slack-relay-team-channels.md)):
+
+- The entry's own app settings (`SLACK_BOT_TOKEN`, `SLACK_APP_TOKEN`, `SLACK_ENV_FILE`,
+  `SLACK_API_BASE`, `SLACK_RUST_SERVER`) are dropped before the vault is read.
+- The gateway serves one door on `127.0.0.1` (`BotRelay`), and hands each entry its
+  address and a random key of its own (`CHANNEL_SLACK_RELAY_URL`,
+  `CHANNEL_SLACK_RELAY_KEY`). The server takes the door as its Web API base and the key as
+  its token, opens no Socket Mode, and offers no file tools.
+- A channel is an entry's when one of its Bots lists it in `allow_conversations`; an empty
+  list claims none, and a `D…` id is never claimed. The relay's Slack door
+  (`slack/relay_inbound.py`) journals a claimed channel's envelope for that entry, fsynced
+  before its 2xx, instead of routing it to the built-in Slack.
+- The door serves that journal as `events.poll`; the server's `relay_feed.RelayFeed` takes
+  each envelope through Socket Mode's own conversion, workspace and key checks into the
+  same `socket-journal.jsonl`. A row is live only when the gateway took it from the relay
+  in its current run.
+- Any other call goes on through the built-in Slack's relay client (host token, the
+  relay's method table) only when its `channel` or `channel_id` is a channel that entry
+  claims; `auth.test` and `users.info` name none and are sent with one of that entry's
+  channels. `auth.test`'s `x-oauth-scopes` header is passed back. Nothing but `auth.test`
+  leaves before the relay door's workspace gate has passed, and the door retries nothing:
+  a 429 goes back to the server, whose resend asks the posting policy again.
+- A server that takes nothing (it is down) holds at most 10,000 envelopes; past that the
+  relay door answers 503, so the relay has Slack send the event again.
+- With `slack.transport: socket` none of this runs.
+
 ## Kiro bot messaging (`kirocrew_channel_bot_messaging`)
 
 Kiro Crew's own local chat, shipped as a second channel server beside the Slack
