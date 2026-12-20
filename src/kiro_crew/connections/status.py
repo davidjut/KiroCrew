@@ -12,9 +12,9 @@ a provider a user authorized OUTSIDE the dashboard came to render as
 Grant presence is a local, network-free stat of kiro-cli's OAuth artifact
 directory (never a token read), so no HTTP request is made here and no warm
 runtime is involved: the intermediate mint tiers that need one live in a seam
-that is not present on this runtime. A Connect made while chats run on KAS saves
-its sign-in in Crew's grant vault instead (``connections.mint_kas``), so while
-ordinary chats run on KAS that vault answers too, by entry name only
+that is not present on this runtime. A Connect made while chats run on KAS, with
+sign-ins saved, keeps its sign-in in Crew's grant vault instead
+(``connections.mint_kas``), so while both hold that vault answers too, by entry name only
 (``mcp_grant_kas``), and either store holding the grant is a grant. On any other
 chat backend the verdict is kiro-cli's alone: those chats never read the vault,
 so a grant only the vault holds is not one they can use. The MCP Servers table's
@@ -312,11 +312,11 @@ def chat_backend_is_kas() -> bool:
     """Whether ordinary chats run on KAS: what ``signInInChat`` and the KAS sign-in read.
 
     While they do, a Connect signs in on the KAS engine
-    (``connections.mint_kas.kas_signs_in``), a grant only kiro-cli's cache holds
-    is one a KAS chat does not read, and the card's verdict counts Crew's grant
-    vault (:func:`_grant_presence_maps`). Worker-thread only (reads config). An
-    unreadable config answers False: no proof, no caveat, no vault, and the
-    kiro-cli mint.
+    (``connections.mint_kas.kas_connect_entry``), a grant only kiro-cli's cache holds
+    is one a KAS chat does not read, and, while sign-ins are saved, the card's
+    verdict counts Crew's grant vault (:func:`_grant_presence_maps`). Worker-thread
+    only (reads config). An unreadable config answers False: no proof, no caveat,
+    no vault, and the kiro-cli mint.
     """
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
     from kiro_crew.config import KiroCrewConfig
@@ -774,9 +774,9 @@ def _owner_yielded_slugs(providers: list[Provider]) -> frozenset[str]:
 
 
 def _kas_sign_in_slugs(providers: list[Provider]) -> frozenset[str]:
-    """The slugs whose Connect signs in on the KAS engine (``connections.mint_kas``). Blocking.
+    """The slugs whose Connect saves its sign-in for KAS chats (``connections.mint_kas``). Blocking.
 
-    The rule the mint applies, over one read of the main agent spec. Such a
+    The saved rule the mint applies, over one read of the main agent spec. Such a
     Connect saves the sign-in in Crew's grant vault and writes no kiro-cli grant,
     so Test, which enumerates through kiro-cli's grant, has nothing to run on.
     Function-local import: ``mint_kas`` imports this module.

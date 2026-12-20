@@ -27,6 +27,9 @@ export interface ConnectionMintState {
   /** The loopback port a Kiro Crew sign-in could not bind. Present only beside
    *  reason === 'crew_oauth_callback_port_busy'. */
   port?: number
+  /** A `granted` sign-in the KAS engine keeps in memory only: nothing was
+   *  saved, so a chat asks to sign in again when it needs the server. */
+  not_saved?: boolean
   /** Opaque id of the backend row, unique across gateway restarts as well as
    *  within one process. Reported so a row can be told apart from its
    *  successor for the same provider. */

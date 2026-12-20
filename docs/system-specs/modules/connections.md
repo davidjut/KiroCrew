@@ -180,14 +180,7 @@ carrying a second policy in the warm engine or dashboard handler.
 A cold mint whose kiro-cli cannot start names the cause for the card. A failure
 with no reason of its own records the coarse `mint_<exception type>` (for example
 `mint_acperror`), which the card shows as its generic setup failure. A spawn
-refused with the `kiro_cli_missing` tag records `mint_kiro_cli_missing`, or
-`mint_saved_sign_in_off` when "Remember MCP sign-ins across sessions"
-(`agent.kas_persist_mcp_sign_in`) is all that kept the Connect off the KAS
-engine (`mint_kas.only_saving_keeps_off_kas`: not pre-registered, an entry the
-engine is sent bare, chats on KAS, persistence off by a healthy read,
-`mcp_grant_kas.persistence_setting`; a degraded config keeps the missing reason), or
-`mint_saved_sign_in_off_local` when `config.local.json` sets that switch, whose
-Settings toggle cannot save over it, so the card names the file and the key. Any
+refused with the `kiro_cli_missing` tag records `mint_kiro_cli_missing`. Any
 other such failure of the readiness wait (an `ensure_ready` error, for example,
 or the `_MINT_READY_TIMEOUT_SECONDS` deadline) then asks kiro-cli whether it is
 signed out, through `kiro_prerequisite.kiro_signed_out_confirmed()` (its
@@ -205,8 +198,7 @@ ships no kiro-cli, so the missing reason names no install step: on a card that
 "MCP sign-in by Kiro Crew" would serve (`crewSignInOffered`) it names that
 preview with its link (`mint_failure_turn_on_crew_sign_in`), and otherwise says
 plainly that Kiro Crew cannot sign in to that server on this machine yet
-(`mint_failure_sign_in_unsupported`). `mint_saved_sign_in_off` names the
-"Remember MCP sign-ins across sessions" setting. A pre-registered provider, an
+(`mint_failure_sign_in_unsupported`). A pre-registered provider, an
 entry with an `oauth` block or headers, and a chat backend other than KAS have
 no sign-in path without kiro-cli outside that preview (#55278). The
 verdict comes from kiro-cli, never from the error's text: a remote server's own
@@ -542,15 +534,38 @@ A KAS chat reads a remote server's tokens from Crew's gateway-wide grant vault
 [acp-client](acp-client.md#kas-mcp-oauth-sign-in)), never from kiro-cli's cache. A kiro-cli
 mint therefore left Settings > MCP > Sign in and the Connections card signed in for Kiro CLI
 chats only, while every KAS chat reported the server `failedAuthorization` with no tools.
-So `start_oauth_mint` first asks `mint_kas.kas_sign_in_entry`, and when it answers, the whole
+So `start_oauth_mint` first asks `mint_kas.kas_connect_entry`, and when it answers, the whole
 sign-in runs in `mint_kas.mint_on_kas` instead, on the same row, token, holdings and release.
 
-**When.** Ordinary chats run on KAS (`status.chat_backend_is_kas`), `agent.kas_persist_mcp_sign_in`
-is on (`mcp_grant_kas.persistence_enabled`, fail-closed), and the server's entry is one the
-engine is sent as its bare url: no `oauth` block, no `headers`, an ASCII url, and not a
-pre-registered registry provider. A pre-registered provider signs in with the operator's
-client, which only kiro-cli reads, so it keeps the kiro-cli mint and its warm premint; so does
-every sign-in on another backend or with persistence off.
+**When.** Ordinary chats run on KAS (`status.chat_backend_is_kas`) and the server's entry is one
+the engine is sent as its bare url: no `oauth` block, no `headers`, an ASCII url, and not a
+pre-registered registry provider (`mint_kas.kas_connect_entry`), whether
+`agent.kas_persist_mcp_sign_in` is on or off. A pre-registered provider signs in with the
+operator's client, which only kiro-cli reads, so it keeps the kiro-cli mint and its warm premint;
+so does every sign-in on another backend. The same rule decides the Connect handler's
+warm-adoption skip and the premint filter (`mint_kas.kiro_cli_sign_in_providers`).
+`mint_kas.kas_sign_in_entry` is that rule AND persistence on (`mcp_grant_kas.persistence_enabled`,
+fail-closed): a Connect that leaves the sign-in where a KAS chat reads it. Its readers keep that
+meaning: the chat's `card_owned` tag (`chat_turn/mcp_session._card_owns_sign_in`, so with
+persistence off a KAS chat keeps its own Authorize card), the Test refusal, the card's
+`crewHeld` and the MCP row's `kasChatSignIn` (`kas_sign_in_routes`).
+
+**Saved or not.** `mint_on_kas` reads `persistence_enabled` once per flow. On, the flow below
+runs as written. Off, the engine's handshake declares no secret storage, so the engine keeps
+the sign-in in its own memory and the sign-in dies with the mint's process: the flow never
+reads the vault (no saved-tokens lookup, so a `failed` first report is `mint_server_failed`), and
+writes, removes and changes nothing in it; a grant saved while the setting was on stays exactly
+as it was ([decision](../../decisions/2026-11-03-kas-sign-ins-stay-stored-when-the-setting-is-off.md); this route: [decision](../../decisions/2026-12-20-with-mcp-sign-ins-not-saved-connect-signs-in-on-kiro-crews-own-engine.md)). The watcher's proof is the session reporting the server
+`ready` after the sign-in began, and the `granted` row carries `not_saved: true`, which the
+mint-state answer serves; a row granted at once, with no consent URL, carries no mark. The
+start's SEL line adds `saved=False`. The Connections card shows one `warning` line for a
+`granted` row with the mark ("Signed in to {{provider}}, but the sign-in was not saved. Chats
+ask you to sign in when they need it."), since the card's verdict reads only a stored grant and
+stays on Connect. The chat's Connect card (`connection.connect`) keeps the mark in its poll
+evidence and fails with the code `mint_sign_in_not_saved` ("signed in, but the sign-in was not
+saved") instead of ending applied, since the account did not connect. The MCP Servers row
+needs nothing more: its `kasChatSignIn: chat` note already says a KAS chat signs in from the
+chat.
 
 **How.** The one-server mint spec is written exactly as for kiro-cli
 (`_write_mint_agent_spec` with the entry pinned), and a KAS engine process starts on it
@@ -567,8 +582,8 @@ the vault. The session's MCP report places the server:
 | `awaiting_auth` | the engine is sent `_kiro/mcp/resetServer` with `startOAuth`; the consent URL it opens as `_kiro/openExternalUrl` runs the same discovery step and credential gate (one fresh process before `mint_url_rejected` is final) and the row turns `waiting` |
 
 The process and its PID claim are held while the user consents, because the engine's callback
-listener and PKCE verifier live in it. The watcher marks the row `granted` once the vault holds
-the server's `kiro.mcp.<hash>.tokens` entry from this sign-in: its appearing is the proof when
+listener and PKCE verifier live in it. With the sign-in saved, the watcher marks the row
+`granted` once the vault holds the server's `kiro.mcp.<hash>.tokens` entry from this sign-in: its appearing is the proof when
 none was there as the sign-in began, and with stale tokens already there the session must also
 report the server connected. The vault key is the MOUNTED entry's own `url` (a trailing slash
 makes a distinct key), not the registry url the start was asked with. The engine ends a sign-in with its connect attempt (the server's
@@ -588,9 +603,10 @@ outcome is logged, as the kiro-cli watcher's is.
 **The MCP Servers row.** Every MCP list the table reads (`/api/mcp/servers`, `/api/mcp/probe`
 and its cached form) stamps `kasChatSignIn` on a row that asked for OAuth, while chats run on
 KAS and Crew does not hold the sign-in (`mcp_probe._annotate_kas_chat_sign_in`). `chat`: the
-row's Sign in runs on kiro-cli (`mint_kas.kas_sign_in_routes`, the rule above over one read of
-the main spec: persistence off, a pre-registered provider, an entry the engine is not sent
-bare), so the row says a KAS chat signs in from the chat. `again`: the row's Sign in runs on
+row's Sign in is not saved where a KAS chat reads it (`mint_kas.kas_sign_in_routes`, the saved
+rule above over one read of the main spec: persistence off, where it runs on the KAS engine
+and stays in memory, a pre-registered provider, an entry the engine is not sent bare, where it
+runs on kiro-cli), so the row says a KAS chat signs in from the chat. `again`: the row's Sign in runs on
 the KAS engine, but the grant the row reads as Signed in is one the KAS vault does not hold
 (a kiro-cli mint wrote it), so the row says to sign in again. Any other row has no key and no
 line.
@@ -636,14 +652,15 @@ chat's `mcp_sign_in_needed` notice names only the chat way in, never this page
 
 **The handler side.** `api_connections_mint` skips warm adoption for a provider whose Connect
 signs in on KAS: a warm URL was minted by kiro-cli, so adopting it would write the grant back
-into kiro-cli's cache. It asks the rule above (`kas_sign_in_entry`, through `_signs_in_on_kas`)
-after the card has written the entry, so a Connect the mint keeps on kiro-cli still adopts its
+into kiro-cli's cache. It asks the rule above (`kas_connect_entry`, through
+`_connect_signs_in_on_kas`, saved or not) after the card has written the entry, so a Connect the mint keeps on kiro-cli still adopts its
 warm URL. The premint asks before the click, so it and both automatic re-arms warm only
 providers whose Connect would still sign in on kiro-cli (`kiro_cli_sign_in_providers`): a
 pre-registered provider, or one whose main-spec entry the engine is not sent bare. A provider
 the spec does not hold yet is judged by the bare registry url its Connect writes first. Test
-enumerates through kiro-cli's grant, so the card offers none for such a provider (`crewHeld`)
-and `api_connections_test` refuses it with 409 `kas_sign_in_test_unsupported`.
+enumerates through kiro-cli's grant, so the card offers none for a provider whose Connect saves
+its sign-in for KAS chats (`crewHeld`) and `api_connections_test` refuses it with 409
+`kas_sign_in_test_unsupported` (`_signs_in_on_kas`, which reads `kas_sign_in_entry`).
 
 ### The handoff: how a premint reaches the click it was minted for
 

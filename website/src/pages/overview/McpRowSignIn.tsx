@@ -111,8 +111,9 @@ type McpRowSignInProps = {
 
 /**
  * The row's sign-in control, plus one line when a KAS chat does not use its
- * sign-in. `chat`: the sign-in lands in kiro-cli's cache, which a KAS chat never
- * reads, so the chat asks with its own Authorize card. `again`: a sign-in made here
+ * sign-in. `chat`: the sign-in is not saved where a KAS chat reads it (it lands in
+ * kiro-cli's cache, or stays in the memory of the engine that made it), so the
+ * chat asks with its own Authorize card. `again`: a sign-in made here
  * is saved for KAS chats, but the one the row holds is kiro-cli's only. The control
  * itself is unchanged; the line only says where the sign-in a KAS chat uses happens.
  */

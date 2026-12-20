@@ -372,6 +372,9 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       fence: { sinceTs: number; completedBefore: boolean }
     }> = []
     const grantedMints: string[] = []
+    // Granted, but the engine keeps the sign-in in memory only: the card stays on
+    // Connect, so it says why instead of going back with no word.
+    const notSavedLines: Record<string, Feedback> = {}
     for (const provider of CONNECTION_PROVIDERS) {
       const pending = locallyWaiting[provider.slug]
       if (!pending) continue
@@ -413,6 +416,12 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
         })
       }
       if (outcome.probe) grantedMints.push(provider.slug)
+      if (outcome.probe && mint?.not_saved === true) {
+        notSavedLines[provider.slug] = {
+          kind: 'warning',
+          text: t('pages.connectionsPage.mint_granted_not_saved', { provider: provider.name }),
+        }
+      }
     }
     // A Connect this page did not start (`reloadWaits`) ends when the feed stops
     // reporting it in flight, and its failure line comes from the feed's
@@ -539,15 +548,6 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
             }),
           }
           break
-        case 'mint_saved_sign_in_off':
-          error = t('pages.connectionsPage.mint_failure_saved_sign_in_off')
-          break
-        // config.local.json sets the switch, which the Settings toggle cannot save over.
-        case 'mint_saved_sign_in_off_local':
-          error = t('pages.connectionsPage.mint_failure_saved_sign_in_off_local', {
-            key: 'agent.kas_persist_mcp_sign_in',
-          })
-          break
         case 'expired':
         case 'crew_oauth_consent_expired':
           error = t('pages.connectionsPage.mint_failure_sign_in_timed_out')
@@ -607,6 +607,7 @@ export default function ConnectionsPage({ servicesEnabled = false }: { servicesE
       })
     }
     if (mintFailures.length) setFeedback(current => ({ ...current, ...lines }))
+    if (Object.keys(notSavedLines).length) setFeedback(current => ({ ...current, ...notSavedLines }))
   }, [servers, oauthByServer, mintByServer, locallyWaiting, statusBySlug, reloadWaits, queryClient, t])
 
   // A chat consent that completes after a failed check proves the grant, so the
