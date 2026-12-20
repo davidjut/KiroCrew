@@ -152,6 +152,7 @@ class TaskRunner:
     attach_workflow_service = _workflow_port.attach_workflow_service
     _workflow_begin = _workflow_port._workflow_begin
     _workflow_set_plan = _workflow_port._workflow_set_plan
+    _workflow_reopen_ended = _workflow_port._workflow_reopen_ended
     _mark_workflow_adapted = staticmethod(_workflow_port._mark_workflow_adapted)
     _workflow_persist_replacement = _workflow_port._workflow_persist_replacement
     _workflow_rebind = _workflow_port._workflow_rebind
@@ -769,11 +770,11 @@ class TaskRunner:
 _OWNERS: tuple[str, ...] = (
     "kiro_crew.taskrunner_parts.run_inputs",
     "kiro_crew.taskrunner_parts.run_scope",
-    "kiro_crew.taskrunner_parts.workflow_port",
-    "kiro_crew.taskrunner_parts.taskq_bridge",
     "kiro_crew.taskrunner_parts.run_registry",
     "kiro_crew.taskrunner_parts.run_reporting",
     "kiro_crew.taskrunner_parts.run_steps",
+    "kiro_crew.taskrunner_parts.workflow_port",
+    "kiro_crew.taskrunner_parts.taskq_bridge",
     "kiro_crew.taskrunner_parts.plan_mode",
     "kiro_crew.taskrunner_parts.run_lifecycle",
 )

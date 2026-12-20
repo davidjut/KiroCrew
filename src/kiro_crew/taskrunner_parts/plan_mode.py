@@ -333,6 +333,7 @@ async def update_plan(self: TaskRunner, task_id: str, tasks: list[dict]) -> Proj
         modified=plan_to_yaml(run.tasks) != previous_source,
     )
     await self._apersist_runs()
+    await self._workflow_reopen_ended(run)
     return result
 
 
