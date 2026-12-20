@@ -6558,9 +6558,11 @@ it names the session to the user (`worker_report.session_link`); a scheduled
 run's report has none. When the Bot's thread is mirrored to a Slack thread or
 Discord DM, where a dashboard path opens nothing, the path is put over the
 configured dashboard origin, or the tunnel when `slack.use_tunnel_url` opts in
-(`_link_origin`, read off the loop for a mirrored thread only, before the batch's
-other lines are built); with no origin a mirrored thread's report gives no link.
-An unmirrored thread's report always gets the plain path, which the dashboard
+(`dashboard.urls.configured_link_origin`, read off the loop for a mirrored thread
+only, before the batch's other lines are built); with no origin a mirrored thread's
+report gives no link. A mirror the owner disconnected keeps its binding but gets no
+reply, so it counts as unmirrored (`_mirrored` reads the pause checks the reply's
+own delivery reads). An unmirrored thread's report always gets the plain path, which the dashboard
 opens in place whatever `dashboard.url` says (`_session_links`). Under the reply,
 when the worker slot's stored MCP report
 (`mcp_report_payload`, read at the worker's turn end; for a scheduled turn,

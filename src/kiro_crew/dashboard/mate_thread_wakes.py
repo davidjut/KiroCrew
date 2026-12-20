@@ -345,31 +345,12 @@ def _sign_in_where(keys: list[str]) -> dict[str, str]:
     return where
 
 
-def _link_origin() -> str:
-    """The origin a wake's links open from outside the dashboard, or ``""``. Blocking.
-
-    The origin of the code channel board's links (``board.links.link_builder``): the
-    configured dashboard origin, or the tunnel when ``slack.use_tunnel_url`` opts in.
-    """
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.dashboard.urls import dashboard_link_origin, tunnel_origin_if_opted_in
-
-        cfg = KiroCrewConfig.load()
-        return dashboard_link_origin(
-            cfg.dashboard.url, tunnel_origin_if_opted_in(cfg.slack.use_tunnel_url)
-        )
-    except Exception:  # noqa: BLE001 - no origin: a mirrored thread's report links nothing
-        logger.debug("worker report: no dashboard link origin", exc_info=True)
-        return ""
-
-
 def _session_links(reports: list[dict[str, Any]], origin: str, *, mirrored: bool) -> dict[str, str]:
     """Per worker key, the link its report hands the Bot (:func:`_record_report`). No I/O.
 
     The Bot's reply also goes to the Slack thread or Discord DM *mirrored* from its
     thread, where a dashboard path opens nothing: there the path is put over *origin*
-    (:func:`_link_origin`), and with no origin the report gives none and names the
+    (``dashboard.urls.configured_link_origin``), and with no origin the report gives none and names the
     session by its key. An unmirrored thread is passed no *origin*: its report gets
     the path, which the dashboard always opens in place.
     """
@@ -383,14 +364,23 @@ def _session_links(reports: list[dict[str, Any]], origin: str, *, mirrored: bool
 def _mirrored(state: Any, slot: Any) -> bool:
     """Whether thread *slot*'s replies also go to a Slack thread or Discord DM. No I/O.
 
-    A mirror is stored under the thread's session key, not its slot key.
+    A mirror is stored under the thread's session key, not its slot key. A mirror
+    the owner disconnected keeps its binding but gets no reply, so it counts as
+    none: the pause checks the reply's own delivery reads (``mirror_is_paused``
+    for the mirror binding, ``slack_mirror_is_paused`` for a Slack thread link).
     """
+    from kiro_crew.dashboard.chat_utils_slack_options import (
+        mirror_is_paused,
+        slack_mirror_is_paused,
+    )
     from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 
     sessions = getattr(state, "sessions", None)
-    return (
-        sessions is not None and sessions.get_mirror_link(effective_session_key(slot)) is not None
-    )
+    session_key = effective_session_key(slot)
+    link = sessions.get_mirror_link(session_key) if sessions is not None else None
+    if link is None or mirror_is_paused(state, session_key):
+        return False
+    return not (link.channel_type == "slack" and slack_mirror_is_paused(state, session_key))
 
 
 def _pending(state: Any) -> dict[str, dict[str, dict[str, Any]]]:
@@ -817,7 +807,9 @@ async def _flush(state: Any, key: str) -> None:
         # Only a mirrored thread's session links go over the origin (_session_links):
         # a config read, off the loop, before the lines below read the batch.
         mirrored = bool(reports) and _mirrored(state, slot)
-        origin = await asyncio.to_thread(_link_origin) if mirrored else ""
+        from kiro_crew.dashboard.urls import configured_link_origin
+
+        origin = await asyncio.to_thread(configured_link_origin) if mirrored else ""
         # A report naming servers its worker session could not use is matched
         # against the worker's spec, a file read, so that runs off the loop too.
         worker_spec = None

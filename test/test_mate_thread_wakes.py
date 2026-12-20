@@ -695,6 +695,24 @@ async def test_a_mirrored_thread_with_no_dashboard_url_gets_no_session_link(
 
 
 @pytest.mark.asyncio
+async def test_a_disconnected_mirror_leaves_the_thread_the_session_path(dispatched, monkeypatch):
+    """A disconnect keeps the DM's binding but sends it no reply: the reply is read in the
+    dashboard only, so the report keeps the path even with no dashboard URL to put it over."""
+    _dashboard_url(monkeypatch, "")
+    mate, worker = _crewmate(), _worker()
+    state = _mirror(_State(mate, worker), "dashboard:member-atlas")
+    paused = {"dashboard:member-atlas"}
+    state.sessions.is_mirror_paused = lambda key, origin=False: key in paused and not origin
+
+    wakes.note_turn_end(state, worker, "Done.")
+    await _settle(state)
+
+    [(_key, prompt)] = dispatched
+    link = "/members?member=atlas&session=chat-worker-1"
+    assert f"When you name this session to the user, link it with {link}," in prompt
+
+
+@pytest.mark.asyncio
 async def test_an_unmirrored_thread_gets_the_session_path_whatever_the_dashboard_url(
     dispatched, monkeypatch
 ):
@@ -737,7 +755,9 @@ async def test_a_report_that_arrives_during_the_origin_read_still_gets_its_sign_
             )
         return "https://crew.example.test:8443"
 
-    monkeypatch.setattr(wakes, "_link_origin", reports_meanwhile)
+    from kiro_crew.dashboard import urls
+
+    monkeypatch.setattr(urls, "configured_link_origin", reports_meanwhile)
     wakes.note_turn_end(state, worker, "Fixed; 3/3 suites pass.")
     await _settle(state)
 
