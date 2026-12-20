@@ -534,6 +534,14 @@ class WorkflowService:
         await self.registry.persist_async(run_id)
         return True
 
+    async def set_name(self, run_id: str, name: str) -> bool:
+        """Rename a host run; a failed write keeps the old name and returns False."""
+        if (handle := self.registry.get(run_id)) is None:
+            return False
+        old, handle.name = handle.name, name
+        handle.name = name if (saved := await self.registry.persist_async(run_id)) else old
+        return saved
+
     async def step(
         self,
         run_id: str,

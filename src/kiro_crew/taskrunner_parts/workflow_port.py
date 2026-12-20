@@ -68,6 +68,8 @@ class WorkflowRunPublisher(Protocol):
         clear_definition: bool = False,
     ) -> bool: ...
 
+    async def set_name(self, run_id: str, name: str) -> bool: ...
+
     async def step(
         self,
         run_id: str,
@@ -263,6 +265,16 @@ async def _workflow_rebind(self: TaskRunner, run: Project) -> None:
             ):
                 return
             await service.rebind(run.workflow_run_id, task, task_id=run.task_id)
+        elif snapshot and (name := run.name) and snapshot.get("name", name) != name:
+            # A background start registers the record under its placeholder's name (the
+            # spec file's stem) and names the project only afterwards; a rename on the
+            # Projects page lands between starts. A replacement record is begun with
+            # the project's name already. The project checkpoint holding the name is
+            # written first and the record gets that same name, so a crash never leaves
+            # the record ahead of Projects.
+            await self._apersist_runs()
+            if not await service.set_name(run.workflow_run_id, name):
+                logger.warning("TaskRunner workflow publication failed to save the run name")
         await service.phase(run.workflow_run_id, "Execution")
     except Exception:
         logger.warning("TaskRunner workflow publication failed to bind", exc_info=True)
