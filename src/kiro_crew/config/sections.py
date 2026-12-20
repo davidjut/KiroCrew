@@ -299,6 +299,10 @@ from kiro_crew.config.sections_computer_use import (  # noqa: F401
 )
 from kiro_crew.config.sections_dashboard import (  # noqa: F401
     _MANAGED_SERVICE_ENV,
+    ALL_CHATS_CHOICES,
+    ALL_CHATS_NORMAL,
+    ALL_CHATS_OFF,
+    ALL_CHATS_VALUES,
     DEFAULT_APPROVAL_MODES,
     EXTERNAL_TERMINAL_APPS,
     FEATURE_PREVIEW_FLAGS,
@@ -319,6 +323,8 @@ from kiro_crew.config.sections_dashboard import (  # noqa: F401
     DashboardConfig,
     JiraAuthEntry,
     LinkPatternRule,
+    all_chats_choice,
+    all_chats_stored,
     normalize_verbosity,
 )
 from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
