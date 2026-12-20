@@ -162,10 +162,10 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     return { used: 0, limit: 0, overage: 0, plan: str(u.plan), bonusCredits: [], ...bars, ...identity }
   }
   // No reading (kiro-cli absent, or neither the API nor the /usage scrape
-  // produced a plan) -> 'none': on a Kiro harness a dash whose modal carries
-  // the Refresh that can fill it, so the segment stays on screen; on any other
-  // harness shell/topbar/kiroUsageReadout.tsx hides the segment (see
-  // isKiroHarness). No readable Kiro credential -> terminal, with its remedy
+  // produced a plan) -> 'none': on a Kiro harness or beside a Bot on KAS a dash
+  // whose modal carries the Refresh that can fill it, so the segment stays on
+  // screen; elsewhere shell/topbar/kiroUsageReadout.tsx hides the segment (see
+  // isKiroHarness and kasInUse). No readable Kiro credential -> terminal, with its remedy
   // named: sign in again. Empty cache (Kiro warming) -> spinner. On kiro-cli,
   // API-key auth with no stored login is not a terminal state: the /usage scrape
   // returns the real balance for it just as it does for an SSO sign-in, so it

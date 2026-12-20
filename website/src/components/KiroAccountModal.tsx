@@ -34,8 +34,8 @@ export type { KiroBonusCreditGrant, KiroCreditUsage }
 /**
  * What the modal can be handed: a reading, `null` while the gateway's usage
  * cache warms, `'none'` when the gateway holds no reading (no plan from the API
- * and none from the scrape; the pill shows this state only on a Kiro harness,
- * where the Refresh below can fill it), `'failed'` when
+ * and none from the scrape; the pill shows this state only on a Kiro harness or
+ * beside a Bot on KAS, where the Refresh below can fill it), `'failed'` when
  * the fetch itself failed with nothing cached, `'signin-required'`
  * when no live Kiro credential could be read, `'signin-rejected'` when the
  * usage API refused the one that was, `'api-key'` when the sessions run on a

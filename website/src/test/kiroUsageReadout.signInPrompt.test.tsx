@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import React from 'react'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, notifyManager } from '@tanstack/react-query'
@@ -28,11 +28,17 @@ vi.mock('../pages/developer/useKiroSignInOffered', () => ({
   useKiroSignInOffered: () => offered.value,
 }))
 
-async function mount(acp_backend: string, authenticated: boolean) {
+const SIGNIN_REQUIRED = { usage: { available: false, reason: 'signin_required' } }
+
+async function mount(acp_backend: string, authenticated: boolean, botOnKas = false, usage: object = SIGNIN_REQUIRED) {
   const { api } = await import('../api/client')
-  vi.mocked(api).kirocrewConfig.mockResolvedValue({ agent: { acp_backend } } as never)
-  // Off KAS the usage read is refused (503 before kiro-cli is ready).
-  vi.mocked(api).sessionsUsage.mockRejectedValue(new Error('kiro_prerequisite_required'))
+  vi.mocked(api).kirocrewConfig.mockResolvedValue({ agent: { acp_backend }, ...(botOnKas ? { kas_in_use: true } : {}) } as never)
+  // Off KAS the usage read is refused (503 before kiro-cli is ready). With a Bot on
+  // KAS it reads Crew's own sign-in: by default "sign in" while none is stored. An
+  // Error as `usage` makes that read fail.
+  const read = botOnKas ? usage : new Error('kiro_prerequisite_required')
+  if (read instanceof Error) vi.mocked(api).sessionsUsage.mockRejectedValue(read)
+  else vi.mocked(api).sessionsUsage.mockResolvedValue(read as never)
   vi.mocked(api).kasLoginStatus.mockResolvedValue({ authenticated } as never)
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = createTestStore()
@@ -41,11 +47,19 @@ async function mount(acp_backend: string, authenticated: boolean) {
   }
   const view = renderHook(() => useKiroUsageReadout(), { wrapper: Wrapper })
   await waitFor(() => expect(queryClient.getQueryState(['kirocrewConfig'])?.status).toBe('success'))
-  await waitFor(() => expect(queryClient.getQueryState(['kiro-usage'])?.status).toBe('error'))
+  await waitFor(() => expect(queryClient.getQueryState(['kiro-usage'])?.status).toBe(read instanceof Error ? 'error' : 'success'))
   return { api, ...view }
 }
 
 describe('the capsule says "Sign in to Kiro" off the Kiro harnesses', () => {
+  beforeEach(async () => {
+    // Each test sets its own answers; none carries over from the last test.
+    const { api } = await import('../api/client')
+    vi.mocked(api).kirocrewConfig.mockReset()
+    vi.mocked(api).sessionsUsage.mockReset()
+    vi.mocked(api).kasLoginStatus.mockReset()
+  })
+
   afterEach(() => {
     offered.value = true
     vi.clearAllMocks()
@@ -55,6 +69,54 @@ describe('the capsule says "Sign in to Kiro" off the Kiro harnesses', () => {
     const { result } = await mount('claude', false)
     await waitFor(() => expect(result.current.kiroSignInPrompt).toBe(true))
     expect(result.current.usageSegmentHidden).toBe(true)
+  })
+
+  it('shows on Claude beside a Bot on KAS when no Kiro sign-in is stored, in place of the credits dash', async () => {
+    const { result } = await mount('claude', false, true)
+    await waitFor(() => expect(result.current.kiroSignInPrompt).toBe(true))
+    expect(result.current.kiroUsageState).toBe('signin-required')
+    expect(result.current.usageSegmentHidden).toBe(true)
+  })
+
+  it.each([
+    ['api-key', { usage: { available: false, reason: 'api_key' } }],
+    ['none', { usage: { available: false } }],
+    ['failed', new Error('usage read timed out')],
+  ] as const)('keeps the %s credits dash on Claude beside a Bot on KAS, not "Sign in to Kiro"', async (state, usage) => {
+    const { api } = await import('../api/client')
+    // Synchronous notification, so the render each landed read causes has run
+    // before the negative check below.
+    notifyManager.setScheduler(cb => cb())
+    try {
+      const { result } = await mount('claude', false, true, usage)
+      await waitFor(() => expect(result.current.kiroUsageState).toBe(state))
+      expect(result.current.usageSegmentHidden).toBe(false)
+      // The owner read and any sign-in status read have both landed.
+      await act(async () => {
+        const reads = [...vi.mocked(api).viewerOwnerOk.mock.results, ...vi.mocked(api).kasLoginStatus.mock.results]
+        await Promise.allSettled(reads.map(r => r.value))
+      })
+      expect(result.current.kiroSignInPrompt).toBe(false)
+      expect(vi.mocked(api).kasLoginStatus).not.toHaveBeenCalled()
+    } finally {
+      notifyManager.setScheduler(cb => setTimeout(cb, 0))
+    }
+  })
+
+  it('keeps the sign-in-required dash while the config read is refused, since no harness was established', async () => {
+    const { api } = await import('../api/client')
+    // The config read is the owner's; the usage read still answers other viewers.
+    vi.mocked(api).kirocrewConfig.mockRejectedValue(new Error('owner_only'))
+    vi.mocked(api).sessionsUsage.mockResolvedValue(SIGNIN_REQUIRED as never)
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const store = createTestStore()
+    function Wrapper({ children }: { children: React.ReactNode }) {
+      return <Provider store={store}><QueryClientProvider client={queryClient}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider></Provider>
+    }
+    const { result } = renderHook(() => useKiroUsageReadout(), { wrapper: Wrapper })
+    await waitFor(() => expect(queryClient.getQueryState(['kirocrewConfig'])?.status).toBe('error'))
+    await waitFor(() => expect(result.current.kiroUsageState).toBe('signin-required'))
+    expect(result.current.usageSegmentHidden).toBe(false)
   })
 
   it("stays away for a Shared Crew teammate, since signing the Crew in is the owner's", async () => {
