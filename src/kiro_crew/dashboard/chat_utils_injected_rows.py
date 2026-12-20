@@ -460,6 +460,13 @@ MCP_APP_MESSAGE_KIND = "mcp_app_message"
 #: never be mirrored to a linked channel as the person's words.
 RESOURCE_WAKE_KIND = "resource_wake"
 
+#: Queue-entry meta key for the instruction the subscription carried when the
+#: resource wake was rendered.  ``queued_wake`` uses it to distinguish an entry
+#: rendered under an older instruction from a newer update belonging to a same-id
+#: resubscribe with a different instruction.  Absent on entries written before
+#: this change (legacy entries), which still match by id alone.
+RESOURCE_INSTRUCTION_META_KEY = "resourceInstruction"
+
 #: A runner notice re-routed into a crew member's own next turn — today the
 #: automation arm/revision/stop or person-only refusal (``session_directive_apply``). A member
 #: DM draws messages only and never replays a ``notice`` row to the model, so a

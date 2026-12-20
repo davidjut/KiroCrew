@@ -71,15 +71,15 @@ logger = logging.getLogger(__name__)
 
 # Outcomes of :func:`steer_into_running_turn`.
 #
-# The two middle values split the case where the optimistic registration
-# vanished during the steer RPC. Both mean "do NOT queue it again", but they are
-# opposite answers to "did the message survive": the turn's teardown REQUEUED it
-# (it is in the slot's queue and will run). A hard stop clears both the queue and
-# the pending-steer list, so a discarded message has no outcome to report -- the
-# refusals that cover that case raise directly rather than returning a code.
+# REQUEUED: the turn's teardown moved the text to the queue and it will run.
+# DISCARDED: the registration vanished during the RPC with nothing running it --
+# a Force Stop cleared it, or the user cancelled its requeued card -- so it did
+# not run and nothing holds it; a caller may resend it like UNAVAILABLE, and an
+# unattended one should drop it, because a person stopped it.
 STEER_STEERED = "steered"
 STEER_REQUEUED = "requeued"
 STEER_UNAVAILABLE = "unavailable"
+STEER_DISCARDED = "discarded"
 
 # Lifecycle of a mid-turn steer as recorded on the persisted transcript row, in
 # `meta["steerState"]`. These are three DIFFERENT facts and the row must not
@@ -436,6 +436,7 @@ async def steer_into_running_turn(
     delivery_id: str | None = None,
     responsive: bool = False,
     nudge_meta: dict | None = None,
+    loop_wake: bool | None = None,
     automation_origin: bool = False,
     banner: str = "",
     relay_meta: dict | None = None,
@@ -545,7 +546,8 @@ async def steer_into_running_turn(
     implies ``user_origin=False``. A requeue stamps it on the queue entry
     (``AUTOMATION_STEER_META``), so the drained row is a ``nudge`` row too and
     never merges into a person's queued text. Absent for every other caller,
-    which keeps their rows unchanged.
+    which keeps their rows unchanged. ``loop_wake=False`` (a resource wake with
+    ``nudge_meta``) still ends the turn's chat mode as a foreign steer does.
 
     ``automation_origin`` is a sound-only fact established by the server. A peer
     session's ``session_send`` passes it explicitly; ``nudge_meta`` implies it. An app actor alone says who routed the steer, not
@@ -796,7 +798,8 @@ async def steer_into_running_turn(
         # Text not the owner's (a peer's, an app's, a channel user with a dashboard token) may not
         # make a crew-scoped read, and may end the turn's deny-rule chat mode (``note_steer``).
         slot._turn_owner_sent = False
-        note_steer(slot, loop_wake=nudge_meta is not None, state=state)
+        loop_wake = nudge_meta is not None if loop_wake is None else loop_wake
+        note_steer(slot, loop_wake=loop_wake, state=state)
     if admission is not None:
         slot._steer_admissions[message] = admission
     if (
@@ -1049,11 +1052,11 @@ async def steer_into_running_turn(
         # It did not run -- either a hard kill discarded the turn it was written
         # into, or it was requeued and the user cancelled its card. Persisting
         # here would write a transcript row for text that never executed and
-        # tell the caller it landed. Resending is safe precisely because neither
-        # path ran it.
+        # tell the caller it landed. Resending is safe because neither path ran
+        # it, but a person discarded it, so an unattended caller must not.
         if stopped:
             _log_stop_race(slot, stop_gen, preserved=False)
-        return STEER_UNAVAILABLE
+        return STEER_DISCARDED
     if stopped:
         # Consumed, then stopped: the text is already delivered and its side
         # effects may be complete, so this must never tell the caller to resend.
