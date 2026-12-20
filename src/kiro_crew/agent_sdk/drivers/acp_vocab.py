@@ -43,7 +43,7 @@ from kiro_crew.acp.harness_notices import (
     HarnessNotice,
     title_ends_sentence,
 )
-from kiro_crew.acp.install_removed import is_own_install_removed, own_interpreter_removed
+from kiro_crew.acp.install_removed import is_own_install_removed
 from kiro_crew.acp.liveness import InFlightToolTracker
 from kiro_crew.acp.raw_sdk_tasks import (
     END_COMPLETED,
@@ -204,10 +204,8 @@ __all__ = [
     "continue_timed_out_calls",
     "timed_out_continuation",
     # This gateway's own interpreter, removed by an update (``acp/install_removed.py``):
-    # whether a launch error was that, and whether it is gone now, for a cron run
-    # that charges the failure.
+    # whether a launch error was that, for a cron run that charges the failure.
     "is_own_install_removed",
-    "own_interpreter_removed",
 ]
 
 

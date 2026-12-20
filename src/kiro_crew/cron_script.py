@@ -922,7 +922,8 @@ _now = time.monotonic
 # because "is this shell usable" and "how must it be invoked" are two answers,
 # and collapsing them is what let the probe and the executor drift apart.
 _BRACE_OFF_SHELLS: dict[str, bool] = {}
-# Per shell with a believed failed probe: was the interpreter it runs through removed then.
+# Per shell with a believed failed probe: did every form fail to launch on this gateway's
+# own interpreter, which an update removed (``is_own_install_removed``).
 _FAILED_ON_REMOVED_INSTALL: dict[str, bool] = {}
 # bash's command-line spelling of `set +B` (brace expansion off). dash/ash reject
 # it, which is exactly why it is never tried first: an unknown-option refusal
@@ -1041,8 +1042,15 @@ def _shell_is_posix_strict(shell: str) -> bool:
         if cached is not None and _now() - cached < _POSIX_STRICT_RETRY_SECS:
             _note_refusal(cached, _FAILED_ON_REMOVED_INSTALL.get(shell, False))
             return False
+        # Whether every form failed to launch on this gateway's removed interpreter:
+        # each probe records its own failure's cause, so a refusal with another cause
+        # (a sandbox that refuses the wrap, a timeout, a wrong answer) is not tagged.
+        install_gone = True
         for brace_off in (False, True):
-            if _probe_one_form(shell, brace_off):
+            _SHELL_PROBE_STATE.probe_install_gone = False
+            passed = _probe_one_form(shell, brace_off)
+            install_gone = install_gone and _SHELL_PROBE_STATE.probe_install_gone
+            if passed:
                 # Record the form only once it has PASSED, and record nothing on the
                 # way there: the executor reads this map, so a form written while
                 # still being tested would be visible to a concurrent command cron.
@@ -1052,13 +1060,9 @@ def _shell_is_posix_strict(shell: str) -> bool:
         # No form worked: leave no brace-off record behind for a shell this resolver
         # refuses, so a later caller cannot inherit the last form tried.
         _BRACE_OFF_SHELLS.pop(shell, None)
-        # Deferred for mcp-core's import budget (``test_mcp_helper_after_first_calls_budget``
-        # lists no ``kiro_crew.acp`` module); a gateway already loaded it, so it reads no file.
-        from kiro_crew.agent_sdk.drivers.acp_vocab import own_interpreter_removed
-
-        removed = _FAILED_ON_REMOVED_INSTALL[shell] = own_interpreter_removed()
+        _FAILED_ON_REMOVED_INSTALL[shell] = install_gone
         _POSIX_STRICT_CACHE[shell] = failed_at = _now()
-        _note_refusal(failed_at, removed)
+        _note_refusal(failed_at, install_gone)
         return False
 
 
@@ -1080,7 +1084,15 @@ def _probe_one_form(shell: str, brace_off: bool) -> bool:
         proc = _run_sandboxed_once_more_after_a_config_save(
             _argv_for_form(shell, "echo x.{a,a}", brace_off), "strict", _clean_cron_env(), 5
         )
-    except (OSError, subprocess.SubprocessError, SandboxUnavailableError):
+    except OSError as exc:
+        # Deferred for mcp-core's import budget (``test_mcp_helper_after_first_calls_budget``
+        # lists no ``kiro_crew.acp`` module); a gateway already loaded it, so it reads no file.
+        from kiro_crew.agent_sdk.drivers.acp_vocab import is_own_install_removed
+
+        # Read by ``_shell_is_posix_strict``: this failure's cause, for the refusal's tag.
+        _SHELL_PROBE_STATE.probe_install_gone = is_own_install_removed(exc)
+        return False
+    except (subprocess.SubprocessError, SandboxUnavailableError):
         return False
     return proc.returncode == 0 and proc.stdout.strip() == "x.{a,a}"
 
@@ -1398,7 +1410,7 @@ def run_command_sandboxed(
             "exit_code": -1,
         }
     except Exception as exc:
-        # Deferred for the import budget named in ``_shell_is_posix_strict``.
+        # Deferred for the import budget named in ``_probe_one_form``.
         from kiro_crew.agent_sdk.drivers.acp_vocab import is_own_install_removed
 
         crashed = {"status": "error", "output": f"Error: Command failed: {exc}", "exit_code": -1}

@@ -44,19 +44,12 @@ def is_own_install_removed(exc: BaseException) -> bool:
     """
     if not isinstance(exc, FileNotFoundError):
         return False
-    if exc.filename is not None and os.fsdecode(exc.filename) != sys.executable:
-        return False
-    return own_interpreter_removed()
-
-
-def own_interpreter_removed() -> bool:
-    """True when this process's own interpreter, ``sys.executable``, is missing from disk now.
-
-    For a failure with no error to read: a command cron's shell refusal, whose probe
-    launches through that interpreter, so once it is gone every probe fails.
-    """
     executable = sys.executable
-    return bool(executable) and not os.path.exists(executable)
+    if not executable:
+        return False
+    if exc.filename is not None and os.fsdecode(exc.filename) != executable:
+        return False
+    return not os.path.exists(executable)
 
 
 def install_removed_message(*, restart: bool) -> str:

@@ -447,7 +447,7 @@ class TestInstallRemovedNoPause:
     the job back. An agent job reads ``AcpInstallRemoved``'s tag; a script or
     command job reads its launch's ``FileNotFoundError`` on the removed interpreter
     (``is_own_install_removed``), and a command job whose shell probe failed reads
-    whether that interpreter is gone (``own_interpreter_removed``).
+    whether each of its launches failed on that interpreter (``is_own_install_removed``).
     """
 
     @pytest.mark.asyncio
@@ -697,6 +697,33 @@ class TestInstallRemovedNoPause:
         assert "install_removed" not in probed
         assert other["status"] == "error"
         assert "shell_refusal_cached" not in other
+        assert "install_removed" not in other
+
+    def test_a_probe_the_sandbox_refused_is_not_tagged_while_the_interpreter_is_gone(
+        self, monkeypatch, tmp_path
+    ):
+        """The interpreter is gone, but the probe never reached it: ``wrap_argv`` refused it
+        for want of a sandbox. Restoring the interpreter would not lift that refusal, so
+        neither the run that probed nor a later one answered from its failure is tagged."""
+        from kiro_crew.sandbox_unavailable import SandboxUnavailableError
+
+        gone, clock = _cold_shell_probe(monkeypatch, tmp_path)
+        monkeypatch.setattr(sys, "executable", gone)
+
+        def _no_sandbox(*args, **kwargs):
+            raise SandboxUnavailableError("no sandbox backend", "no_backend", "none")
+
+        monkeypatch.setattr(
+            cron_script, "_run_sandboxed_once_more_after_a_config_save", _no_sandbox
+        )
+
+        probed = cron_script.run_command_sandboxed("echo hi", job_id="a")
+        clock["now"] += 60.0
+        other = cron_script.run_command_sandboxed("echo hi", job_id="b")
+
+        assert probed["status"] == "error"
+        assert "install_removed" not in probed
+        assert other["status"] == "error"
         assert "install_removed" not in other
 
     def test_a_refusal_answered_from_a_believed_probe_failure_carries_the_tag(
