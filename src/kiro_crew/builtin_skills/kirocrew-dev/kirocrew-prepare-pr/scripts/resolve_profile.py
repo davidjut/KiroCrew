@@ -244,6 +244,8 @@ def normalize(raw, source):
                 "model_tier": r.get("model_tier"),
                 "contract": r.get("contract"),
                 "rubric": r.get("rubric"),
+                "shape": r.get("shape"),
+                "samples": r.get("samples"),
             }
         )
 
