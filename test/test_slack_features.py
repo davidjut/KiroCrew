@@ -534,6 +534,30 @@ class TestConnectProbe:
         assert caps.code_channels_available()
         assert caps.granted_scopes() == {"chat:write", "code_channels:manage"}
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("scopes", "auth_error", "answered"),
+        [
+            ("assistant:write", "", True),
+            (None, "", True),
+            (None, "internal_error", False),
+            (None, "invalid_auth", True),
+        ],
+    )
+    async def test_refresh_reports_whether_auth_test_answered(
+        self, caps, scopes, auth_error, answered
+    ) -> None:
+        import asyncio
+
+        from kiro_crew.slack import scope_probe
+
+        client = _Client(scopes, auth_error=auth_error)
+        assert (
+            await asyncio.wait_for(scope_probe.refresh_capabilities(client), timeout=30) is answered
+        )
+        assert client.calls == ["auth.test"]
+        assert caps.granted_scopes() == ({"assistant:write"} if scopes else None)
+
     def test_workspace_without_code_channels_latches_them(self, caps) -> None:
         seen: list[tuple[str, str]] = []
         caps.set_capability_notifier(lambda f, e: seen.append((f, e)))

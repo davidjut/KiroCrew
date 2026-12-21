@@ -296,12 +296,15 @@ async def reconnect_slack(orch: GatewayOrchestrator) -> dict[str, Any]:
     :class:`CredentialStoreUnreadable` when the store cannot be read.
 
     In relay mode (``slack.transport: relay``) there is no socket and no saved
-    Slack token to re-read: the answer is whether the relay door is taking events.
+    Slack token to re-read: the answer is whether the relay door is taking events,
+    once the door has read the app's scopes again.
     """
     if getattr(orch, "_slack_transport", "") == SLACK_TRANSPORT_RELAY:
         from kiro_crew.slack.relay_inbound import relay_door_ready
 
         connected = relay_door_ready(orch)
+        if connected:
+            await orch._slack_relay_door.refresh_scopes()
         return {
             "connected": connected,
             "connect_error": (

@@ -320,7 +320,7 @@ async def _code_channels_refused(client: Any) -> bool:
     return await _code_channels_answer(client) is True
 
 
-async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False) -> None:
+async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False) -> bool:
     """Re-read what the install can use: the connect-time capability probe.
 
     Run on every Slack (re)connect. Clears the process latches, records the
@@ -328,19 +328,24 @@ async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False
     header is absent or the token is refused; a call that fails for any other
     reason keeps the scopes last read), and with *probe_code_channels* asks a
     read-only ``agents.conversations.listViews`` whether the workspace has code
-    channels at all. Logs one line; never raises.
+    channels at all. Logs one line; never raises. Returns whether ``auth.test``
+    answered, including an answer without a scopes header and a token refusal.
     """
     from kiro_crew.slack import features
 
+    answered = False
     try:
         features.clear_latch()
         try:
             auth = await client.auth_test()
+            answered = True
         except Exception as exc:
             err = _slack_error(exc)
             if err in _TOKEN_ERRORS or err == "not_allowed_token_type":
                 # The token itself is refused: nothing it held can be trusted.
+                # A refusal is Slack's answer, not a failure to reach it.
                 features.record_granted_scopes(None)
+                answered = True
             # Otherwise (a network failure, a rate limit, a Slack-side error) the
             # install is unchanged as far as anyone knows: keep the scopes last
             # read, so a reconnect probe that fails does not switch a feature off
@@ -349,7 +354,7 @@ async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False
                 for feature in features.REQUIRED_SCOPE:
                     features.latch_unavailable(feature, err)
             logger.info("Slack capability probe: scopes unknown (%s)", err or type(exc).__name__)
-            return
+            return answered
         granted = parse_granted_scopes(getattr(auth, "headers", None))
         features.record_granted_scopes(granted)
         if (
@@ -367,6 +372,7 @@ async def refresh_capabilities(client: Any, *, probe_code_channels: bool = False
         logger.info("Slack capability probe: %s", summary)
     except Exception:
         logger.debug("Slack capability probe failed", exc_info=True)
+    return answered
 
 
 def capability_notifier(notify: Callable[..., None] | None) -> Callable[[str, str], None] | None:
