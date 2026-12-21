@@ -356,14 +356,31 @@ def note_turn_opener(
             mark_wake_foreign(slot)
 
 
+#: The keys of every chat a writer marked (:func:`mark_wake_foreign`) in this process.
+#: Keyed by the chat, not held on its slot, so closing and resuming a chat rebuilds
+#: its slot without forgetting it. In memory only, never read from a file: a chat a
+#: restart brought back is absent until a writer marks it again.
+_FOREIGN_SINCE_BOOT: set[str] = set()
+
+
+def foreign_since_boot(key: str) -> bool:
+    """Whether a writer marked the chat *key* in this process (:data:`_FOREIGN_SINCE_BOOT`)."""
+    return key in _FOREIGN_SINCE_BOOT
+
+
 def mark_wake_foreign(slot: Any) -> None:
     """Mark *slot* as one someone else wrote in, for its job wakes (``_wake_foreign_wrote``).
 
     Also ends a restored chat's wait for its kept clean mark (``_wake_mark_restored``,
     read by ``chat_trust_restart``). A change schedules a kept-grant record write, so
-    the next boot reads the chat marked. Never raises.
+    the next boot reads the chat marked. Also records the slot's key in
+    :data:`_FOREIGN_SINCE_BOOT`, which a restore never does: a restored chat is
+    marked without it (``background_tasks.creator_vouches``). Never raises.
     """
     slot._wake_mark_restored = False
+    key = str(getattr(slot, "key", "") or "")
+    if key:
+        _FOREIGN_SINCE_BOOT.add(key)
     if getattr(slot, "_wake_foreign_wrote", False) is True:
         return
     slot._wake_foreign_wrote = True

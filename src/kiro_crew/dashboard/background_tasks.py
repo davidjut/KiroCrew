@@ -1141,6 +1141,13 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
     (``approval_inheritance._verified_child``), and the creator is live, the owner's
     (``deny_override.slot_is_owners``), not a Bot's, holds no remote-dispatch Trust,
     and its own wake mark is clean: a creator someone else wrote in passes the mark on.
+
+    A creator a restart brought back reads marked, since who wrote in it before is
+    unknown. It still vouches for a worker it minted in this process
+    (``_lineage_minted``, never read from a file) while no writer marked it since the
+    boot (``deny_override.foreign_since_boot``, kept across a close and resume) and it
+    runs on a mode the owner set
+    (:func:`_owner_mode`). Writes from before the restore never count as clean.
     """
     if not sender_key or state is None:
         return False
@@ -1156,9 +1163,29 @@ def creator_vouches(state: Any, slot: Any, sender_key: str) -> bool:
             return False
         if str(getattr(creator, "_trust_scope", "") or "").startswith(REMOTE_TRUST_SCOPE_PREFIX):
             return False
-        return getattr(creator, "_wake_foreign_wrote", True) is False
+        if getattr(creator, "_wake_foreign_wrote", True) is False:
+            return True
+        from kiro_crew.dashboard.deny_override import foreign_since_boot
+
+        return (
+            getattr(slot, "_lineage_minted", False) is True
+            and not foreign_since_boot(sender_key)
+            and _owner_mode(state, creator)
+        )
     except Exception:  # noqa: BLE001 -- unreadable: the send marks the chat
         return False
+
+
+def _owner_mode(state: Any, slot: Any) -> bool:
+    """Whether *slot* runs on a mode the owner set: its own owner-set Trust, or the
+    gateway-wide YOLO grant reaching it. Never a Trust it inherited or an app set."""
+    if getattr(slot, "_trust", False) is True and getattr(slot, "_trust_owner_set", False) is True:
+        return True
+    from kiro_crew.safety_override import safety_override
+
+    return bool(
+        safety_override().has_grant() and state.is_yolo_active() and state.yolo_reaches(slot)
+    )
 
 
 class JobsAtClose:

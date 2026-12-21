@@ -155,11 +155,11 @@ async def test_a_steer_marks_the_worker_unless_its_creator_sent_it(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_never_to_the_queue(
+async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_its_live_queue_entry(
     tmp_path, monkeypatch
 ):
-    """The run arm carries the resolved caller in memory; a queued entry, live or
-    restored from disk, drains with none, so it marks the chat as anyone's text does."""
+    """The run arm and a live queue entry carry the resolved caller in memory; an
+    entry restored from disk drains with none, so it marks the chat as anyone's does."""
     from chat_test_helpers import _make_state
 
     from kiro_crew.dashboard import chat_runner, session_deliver
@@ -184,7 +184,7 @@ async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_never_to_t
     await await_until(ran, what="the peer turn starting")
     assert started[0]["_live_sender_key"] == "chat-c"
 
-    # Busy: the send queues, and its entry names no caller the drain could vouch with.
+    # Busy: the send queues, and the caller rides beside its entry in memory only.
     busy = MagicMock()
     busy.done.return_value = False
     slot.task = busy
@@ -193,15 +193,58 @@ async def test_a_peer_send_hands_its_caller_to_the_turn_it_starts_and_never_to_t
     )
     assert outcome == session_deliver.DELIVERED_QUEUED
     [entry] = slot._queue
-    # A forged field written into the saved entry changes nothing.
-    entry.setdefault("meta", {})["_live_sender_key"] = "chat-c"
-    entry["meta"]["caller_key"] = "chat-c"
+    assert "chat-c" not in repr(entry)  # nothing of it is in what the queue saves
     slot.task = None
     run_chat = MagicMock(return_value=MagicMock())
     monkeypatch.setattr(chat_runner, "spawn_guarded_turn", MagicMock(return_value=MagicMock()))
     monkeypatch.setattr(chat_runner, "_run_chat", run_chat)
     assert await chat_runner._start_next_queued_turn(state, slot) is True
+    assert run_chat.call_args.kwargs.get("_live_sender_key", "") == "chat-c"
+    # Kept until the next queued send prunes it, so an entry put back under its id
+    # after a failed start still vouches.
+    assert slot._queued_sender_keys == {entry["id"]: "chat-c"}
+
+    # The same entry read back from disk: no caller, and a forged field changes nothing.
+    slot.task = busy
+    await session_deliver.deliver(
+        state, slot, "later", session_deliver.peer(steer=False, caller_key="chat-c")
+    )
+    [entry] = slot._queue
+    entry.setdefault("meta", {})["_live_sender_key"] = "chat-c"
+    entry["meta"]["caller_key"] = "chat-c"
+    slot._queued_sender_keys.clear()  # what a restart leaves: the in-memory half is gone
+    slot.task = None
+    assert await chat_runner._start_next_queued_turn(state, slot) is True
     assert run_chat.call_args.kwargs.get("_live_sender_key", "") == ""
+
+
+def test_a_merged_drain_vouches_only_when_every_entry_is_the_same_callers():
+    from kiro_crew.dashboard import session_deliver
+
+    slot = SimpleNamespace(_queued_sender_keys={"a": "chat-c", "b": "chat-c", "x": "chat-x"})
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}, {"id": "b"}]) == "chat-c"
+    # Read, not consumed: the same entry put back after a failed start vouches again.
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}]) == "chat-c"
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}, {"id": "x"}]) == ""
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}, {"id": "typed"}]) == ""
+    assert session_deliver.take_queued_sender(slot, []) == ""
+
+
+def test_a_drained_entrys_caller_outlives_a_later_queued_send(monkeypatch):
+    """An entry out of the queue while its turn runs keeps its key, so a failed
+    start that puts it back still vouches; only the oldest keys past the cap go."""
+    from kiro_crew.dashboard import session_deliver
+
+    slot = SimpleNamespace(_queue=[{"id": "a"}], _queued_sender_keys={})
+    session_deliver._note_queued_sender(slot, set(), "chat-c")
+    slot._queue = []  # "a" drained; its turn is running
+    slot._queue = [{"id": "b"}]
+    session_deliver._note_queued_sender(slot, set(), "chat-c")
+    assert session_deliver.take_queued_sender(slot, [{"id": "a"}]) == "chat-c"
+    monkeypatch.setattr(session_deliver, "_QUEUED_SENDER_KEYS_MAX", 1)
+    slot._queue = [{"id": "c"}]
+    session_deliver._note_queued_sender(slot, set(), "chat-c")
+    assert slot._queued_sender_keys == {"c": "chat-c"}
 
 
 def test_only_a_turn_written_verb_hands_its_caller_on():

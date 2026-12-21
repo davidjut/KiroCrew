@@ -757,6 +757,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_others_wrote": ("value", "False"),
     "_wake_foreign_wrote": ("value", "False"),
     "_wake_mark_restored": ("value", "False"),
+    "_queued_sender_keys": ("value", "{}"),
     "_turn_channel_origin": ("value", "False"),
     "_turn_run_from_channel": ("value", "False"),
     "_turn_generation": ("value", "0"),

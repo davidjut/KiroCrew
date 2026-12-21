@@ -468,6 +468,10 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # give back the clean mark its signed kept-grant record holds
     # (`chat_trust_restart`). In memory only.
     self._wake_mark_restored = False
+    # Queue id -> the caller key the gateway resolved for a peer's live send that
+    # queued it (`session_deliver.take_queued_sender`). In memory only: an entry
+    # read back from disk has none.
+    self._queued_sender_keys = {}
     # The running turn's OPENER provenance: True while a turn a channel message
     # opened (`_run_chat(_directive_channel_origin=True)`) is in flight. Set at
     # the turn's outermost start and cleared at its end, beside

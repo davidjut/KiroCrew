@@ -619,9 +619,11 @@ async def send_to_target(
                 state,
                 slot,
                 prompt,
-                # No *caller_key*: a fallback that runs after the steer failed is not
-                # the live send, so the turn it may start marks the chat.
-                session_deliver.peer(steer=False, sender=caller_session_key, at_head=at_head),
+                # The gate above authorized the same caller again, so its key rides
+                # the queued entry in memory as the live send's does.
+                session_deliver.peer(
+                    steer=False, sender=caller_session_key, at_head=at_head, caller_key=live_caller
+                ),
                 queue_meta={**send_origin_meta(state, caller_key), SESSION_SEND_QUEUED_META: True},
                 relay_meta=relay_meta,
                 author=relay_author,

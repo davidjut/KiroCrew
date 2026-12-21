@@ -90,9 +90,10 @@ class Origin:
     #: the queue, ahead of or behind anything, so no later drain starts it.
     start_only: bool = False
     #: The caller slot key the gateway resolved for this live send
-    #: (``refuse_caller_identity``). It reaches only the turn the send starts now or
-    #: the steer it makes, in memory, so the wake mark can tell the chat's verified
-    #: creator (``background_tasks.creator_vouches``); never a queue entry.
+    #: (``refuse_caller_identity``). It reaches the turn the send starts, the steer
+    #: it makes, or the drain of the entry it queues, in memory only, so the wake mark
+    #: can tell the chat's verified creator (``background_tasks.creator_vouches``);
+    #: never the saved queue entry.
     caller_key: str = ""
 
 
@@ -534,8 +535,8 @@ async def _deliver_peer(
         if origin.untrusted:
             await _run_chat(run_state, run_slot, prompt, _sound_automation=True, _card_origin=True)
         else:
-            # Only this run arm hands the sender on: a queued entry is drained without
-            # it, so a creator's queued send marks the chat as anyone's does.
+            # The run arm hands the sender on; a queued entry's drain reads it from
+            # memory (``take_queued_sender``), never from the saved entry.
             await _run_chat(
                 run_state,
                 run_slot,
@@ -568,9 +569,52 @@ async def _deliver_peer(
             at_head=origin.at_head,
             behind_waiting=not origin.start_only,
         )
+    if not started and origin.caller_key and not origin.untrusted:
+        _note_queued_sender(slot, ids_before, origin.caller_key)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED
+
+
+#: The most queued-send callers one slot keeps (:func:`_note_queued_sender`), oldest
+#: first out. Far above the live queue's own cap, so a put-back entry keeps its key.
+_QUEUED_SENDER_KEYS_MAX = 256
+
+
+def _note_queued_sender(slot: "_ChatSlot", ids_before: set[str], caller_key: str) -> None:
+    """Keep *caller_key* beside the entry this send just queued, in memory only.
+
+    The queue's saved form never carries it, so an entry read back from disk drains
+    with no caller (:func:`take_queued_sender`). A key stays after its entry drains,
+    so an entry a failed start puts back under its id still vouches; only the oldest
+    go past :data:`_QUEUED_SENDER_KEYS_MAX`, and an entry whose key went asks again.
+
+    shortcut: a creator's steer that its turn ended before taking is queued back by
+    ``steer_queue._requeue_unconsumed_steers`` with no caller, so that drain marks the
+    worker and its job wakes ask. Carry the caller through the steer's lockstep maps
+    if workers are seen asking after such a requeue.
+    """
+    keys = slot._queued_sender_keys
+    for qid in {item["id"] for item in slot._queue} - ids_before:
+        keys[qid] = caller_key
+    for qid in list(keys)[: max(0, len(keys) - _QUEUED_SENDER_KEYS_MAX)]:
+        del keys[qid]
+
+
+def take_queued_sender(slot: Any, consumed: list[dict]) -> str:
+    """The caller key that queued every one of *consumed*, else ``""``.
+
+    A drain that merges entries vouches only when the same live caller queued each
+    of them (``background_tasks.creator_vouches``): a typed, restored or other
+    sender's entry among them gives none. The keys are read, not consumed
+    (:func:`_note_queued_sender`), so an entry a failed start puts back under its id
+    still vouches.
+    """
+    keys = getattr(slot, "_queued_sender_keys", None)
+    if not isinstance(keys, dict) or not consumed:
+        return ""
+    found = {keys.get(item.get("id"), "") for item in consumed}
+    return found.pop() if len(found) == 1 else ""
 
 
 async def drain_behind_waiting(
