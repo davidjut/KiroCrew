@@ -218,6 +218,128 @@ async def test_the_door_sends_only_a_bot_s_own_channels_on_through_the_relay(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("named,second_ok", [(False, True), (False, False), (True, True)])
+@pytest.mark.parametrize("raises", [False, True])
+async def test_no_channel_call_tries_claimed_channels_in_sorted_order(
+    tmp_path: Path, named: bool, second_ok: bool, raises: bool
+) -> None:
+    class StaleRelay(_Relay):
+        async def api_call(self, method: str, **kwargs: Any) -> Any:
+            response = await super().api_call(method, **kwargs)
+            channel = kwargs["json"]["channel"]
+            if channel == "C0A" or not second_ok:
+                response.data = {"ok": False, "error": channel}
+                if raises:
+                    from slack_sdk.errors import SlackApiError
+
+                    response.status_code = 403
+                    raise SlackApiError("channel refused", response)
+            return response
+
+    stub = StaleRelay()
+    relay = BotRelay([_entry("slack-momo", ["C0B", "C0A"])], tmp_path, client=lambda: stub)
+    await relay.start()
+    try:
+        headers = {"Authorization": f"Bearer {relay.keys['slack-momo']}"}
+        async with aiohttp.ClientSession() as http:
+            async with http.post(
+                relay.url + "auth.test",
+                json={"channel": "C0A"} if named else {},
+                headers=headers,
+            ) as r:
+                data = await r.json()
+        assert stub.calls == [
+            ("auth.test", {"json": {"channel": channel}})
+            for channel in (["C0A"] if named else ["C0A", "C0B"])
+        ]
+        if named or not second_ok:
+            assert data == {"ok": False, "error": "C0A" if named else "C0B"}
+        else:
+            assert data["ok"] is True and data["team_id"] == TEAM
+    finally:
+        await relay.stop()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error,retryable",
+    [
+        (aiohttp.ClientConnectionError, True),
+        (ConnectionError, True),
+        (TimeoutError, False),
+        (aiohttp.ServerTimeoutError, False),
+        (RuntimeError, False),
+    ],
+)
+async def test_relay_connection_errors_use_the_servers_retryable_error(
+    tmp_path: Path, error: type[Exception], retryable: bool
+) -> None:
+    from kirocrew_channel_slack.server import _CONNECTION_ERRORS
+
+    class BrokenRelay(_Relay):
+        async def api_call(self, method: str, **kwargs: Any) -> Any:
+            raise error("upstream unavailable")
+
+    relay = BotRelay([_entry("slack-momo", ["C0MOMO"])], tmp_path, client=BrokenRelay)
+    await relay.start()
+    try:
+        headers = {"Authorization": f"Bearer {relay.keys['slack-momo']}"}
+        async with aiohttp.ClientSession() as http:
+            async with http.post(
+                relay.url + "chat.postMessage", json={"channel": "C0MOMO"}, headers=headers
+            ) as r:
+                data = await r.json()
+        assert data["ok"] is False
+        if retryable:
+            assert data["error"] in _CONNECTION_ERRORS
+        else:
+            assert data["error"] == "relay_call_failed"
+    finally:
+        await relay.stop()
+
+
+class _LimitedRelay(_Relay):
+    async def api_call(self, method: str, **_kw: Any) -> Any:
+        from slack_sdk.errors import SlackApiError
+        from slack_sdk.web import SlackResponse
+
+        await super().api_call(method, **_kw)
+        response = SlackResponse(
+            client=None,
+            http_verb="POST",
+            api_url=method,
+            req_args={},
+            data={"ok": False, "error": "ratelimited"},
+            headers={"Retry-After": "7"},
+            status_code=429,
+        )
+        raise SlackApiError("ratelimited", response)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("method", ["chat.postMessage", "auth.test"])
+async def test_a_relay_429_reaches_the_server_with_its_retry_after(
+    tmp_path: Path, method: str
+) -> None:
+    stub = _LimitedRelay()
+    relay = BotRelay([_entry("slack-momo", ["C0MOMO", "C0OTHER"])], tmp_path, client=lambda: stub)
+    await relay.start()
+    try:
+        momo = {"Authorization": f"Bearer {relay.keys['slack-momo']}"}
+        async with aiohttp.ClientSession() as http:
+            async with http.post(
+                relay.url + method,
+                json={"channel": "C0MOMO"} if method == "chat.postMessage" else {},
+                headers=momo,
+            ) as r:
+                status, data, after = r.status, await r.json(), r.headers.get("Retry-After")
+        assert (status, data["error"], after) == (429, "ratelimited", "7")
+        assert stub.calls == [(method, {"json": {"channel": "C0MOMO"}})]
+    finally:
+        await relay.stop()
+
+
+@pytest.mark.asyncio
 async def test_only_a_row_taken_from_the_relay_in_this_run_is_live(tmp_path: Path) -> None:
     relay = BotRelay([_entry("slack-momo", ["C0MOMO"])], tmp_path, client=_Relay)
     await relay.take("events_api", _event("C0MOMO"), "C0MOMO")
@@ -327,6 +449,42 @@ async def test_the_boot_runs_a_slack_entry_over_the_relay_only_in_relay_mode(
     finally:
         await boot.stop_channel_host(orch)
     assert getattr(orch, "_bot_slack_relay", None) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["relay", "socket"])
+async def test_disabled_builtin_slack_never_starts_a_relay_entry_on_its_own_app(
+    transport: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(
+        "kiro_crew.channel_host.bot_messaging_boot.start_bot_messaging", AsyncMock()
+    )
+    monkeypatch.setattr("kiro_crew.channel_host.host.ChannelHost", _Host)
+    monkeypatch.setattr(_Host, "made", [])
+    specs = [_entry("slack-momo", ["C0MOMO"]), _entry("slack-fake", [], real=False)]
+    monkeypatch.setattr("kiro_crew.channel_host.settings.parse_servers", lambda cfg: specs)
+    cfg = KiroCrewConfig()
+    cfg.dashboard.feature_previews = {"slack_v2": True, "mcp_events": True}
+    orch = SimpleNamespace(
+        _cfg=cfg,
+        _channel_host_task=None,
+        dashboard_state=None,
+        _slack_enabled=False,
+        _slack_transport=transport,
+    )
+    try:
+        await boot.start_channel_host(orch, lambda member: True)
+        [made] = _Host.made
+        assert made["specs"] == (specs[1:] if transport == "relay" else specs)
+        assert made["host_env"] is None
+        assert getattr(orch, "_bot_slack_relay", None) is None
+        if transport == "relay":
+            assert "slack-momo" in caplog.text
+            assert "relay's Slack is not running" in caplog.text
+    finally:
+        await boot.stop_channel_host(orch)
 
 
 def _relay_server(monkeypatch: pytest.MonkeyPatch, **env: str) -> Any:
@@ -439,7 +597,7 @@ async def test_a_relayed_message_reaches_the_bot_s_server_through_the_door(tmp_p
         )
         pump = asyncio.create_task(feed.pump())
         await relay.take("events_api", _event("C0MOMO"), "C0MOMO")
-        await async_wait_until(lambda: feed.cursor == 1, timeout=10)
+        await async_wait_until(lambda: feed.cursor == 1)
         pump.cancel()
         rows = await feed.fetch(1)
         assert [(r["message"]["conversation"], r["live"]) for r in rows] == [("C0MOMO", True)]
@@ -513,6 +671,45 @@ def test_a_torn_last_line_is_cut_so_the_next_row_survives_a_restart(tmp_path: Pa
     path.write_text(whole + "\n" + '{"update_id": 2, "ki')
     RelayJournal(path).take("events_api", {"n": 2})
     assert [r["body"] for r in RelayJournal(path).rows] == [{}, {"n": 2}]
+
+
+@pytest.mark.parametrize("between", ["nothing", "failed_truncate", "compaction"])
+def test_a_failed_append_is_cut_before_the_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, between: str
+) -> None:
+    from kiro_crew.channel_host import slack_relay
+
+    path = tmp_path / "j.jsonl"
+    journal = slack_relay.RelayJournal(path)
+    if between == "compaction":
+        monkeypatch.setattr(slack_relay, "COMPACT_AT", 1)
+        journal.take("events_api", {"n": -1})
+        journal.take("events_api", {"n": 0})
+    fsync = slack_relay.os.fsync
+    failed = False
+
+    def fail_once(fd: int) -> None:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise OSError("fsync failed")
+        fsync(fd)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(slack_relay.os, "fsync", fail_once)
+        with pytest.raises(OSError, match="fsync failed"):
+            journal.take("events_api", {"n": 1})
+        if between == "failed_truncate":
+            failed = False
+            with pytest.raises(OSError, match="fsync failed"):
+                journal.take("events_api", {"n": 99})
+        elif between == "compaction":
+            journal._compact(3)
+        journal.take("events_api", {"n": 2})
+    expected = [-1, 0, 2] if between == "compaction" else [2]
+    assert slack_relay.RelayJournal(path).rows == [
+        {"update_id": i, "kind": "events_api", "body": {"n": n}} for i, n in enumerate(expected, 1)
+    ]
 
 
 @pytest.mark.asyncio

@@ -134,6 +134,8 @@ class RelayJournal:
         self._lock = threading.Lock()
         #: The lowest ``update_id`` the server may still ask for.
         self._floor = 1
+        #: Undo a failed append before the next write in this process.
+        self._rollback_size: int | None = None
         if path.exists():
             data = _read_nofollow(path)
             if data and not data.endswith(b"\n"):
@@ -158,6 +160,9 @@ class RelayJournal:
     def take(self, kind: str, body: dict[str, Any]) -> None:
         """Journal one envelope. Blocks (fsync); :class:`JournalFull` past the cap."""
         with self._lock:
+            if self._rollback_size is not None:
+                _truncate(self.path, self._rollback_size)
+                self._rollback_size = None
             if sum(1 for r in self.rows if r["update_id"] >= self._floor) >= MAX_PENDING:
                 raise JournalFull(f"{self.path.name} holds {MAX_PENDING} rows not taken")
             row = {"update_id": self.seq + 1, "kind": kind, "body": body}
@@ -165,9 +170,14 @@ class RelayJournal:
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
             # Not followed through a link: an agent can plant one in the data home.
             with os.fdopen(os.open(self.path, flags, 0o600), "ab") as fh:
-                fh.write((json.dumps(row) + "\n").encode("utf-8"))
-                fh.flush()
-                os.fsync(fh.fileno())
+                size = os.fstat(fh.fileno()).st_size
+                try:
+                    fh.write((json.dumps(row) + "\n").encode("utf-8"))
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                except OSError:
+                    self._rollback_size = size
+                    raise
             self.seq += 1
             self.rows.append(row)
             self._live.add(self.seq)
@@ -205,7 +215,7 @@ class RelayJournal:
 
         with self._lock:
             self._floor = max(self._floor, min(offset, self.seq + 1))
-            if len(self.rows) <= COMPACT_AT:
+            if len(self.rows) <= COMPACT_AT or self._rollback_size is not None:
                 return
             kept = [r for r in self.rows if r["update_id"] >= offset] or self.rows[-1:]
             atomic_write(
@@ -298,12 +308,14 @@ class BotRelay:
         return None
 
     async def _handle(self, request: Any) -> Any:
-        from aiohttp import web
+        from aiohttp import ClientConnectionError, web
         from slack_sdk.errors import SlackApiError
 
         server = self._server_of(request.headers.get("Authorization", ""))
         if server is None:
-            return web.json_response({"ok": False, "error": "invalid_auth"}, status=401)
+            return web.json_response(
+                {"ok": False, "error": "invalid_auth", "code": "invalid_auth"}, status=401
+            )
         method = request.match_info["method"]
         raw = await request.read()
         as_json = request.content_type == "application/json"
@@ -313,23 +325,29 @@ class BotRelay:
             else:
                 body = dict(parse_qsl(raw.decode("utf-8")))
         except (ValueError, UnicodeDecodeError):
-            return web.json_response({"ok": False, "error": "invalid_arguments"}, status=400)
+            body = None
         if not isinstance(body, dict):
-            return web.json_response({"ok": False, "error": "invalid_arguments"}, status=400)
+            return web.json_response(
+                {"ok": False, "error": "invalid_arguments", "code": "invalid_arguments"},
+                status=400,
+            )
         body.update(request.query)
         if method == "events.poll":
             try:
                 offset = int(body.get("offset") or 0)
                 wait = min(max(float(body.get("timeout_s") or 0), 0.0), POLL_WAIT_MAX_S)
             except (TypeError, ValueError):
-                return web.json_response({"ok": False, "error": "invalid_arguments"}, status=400)
+                return web.json_response(
+                    {"ok": False, "error": "invalid_arguments", "code": "invalid_arguments"},
+                    status=400,
+                )
             rows = await self.journals[server].fetch(offset, wait)
             return web.json_response({"ok": True, "updates": rows})
         named = [body[f] for f in ("channel", "channel_id") if f in body]
+        channels = [body.get("channel")]
         if method in _NO_CHANNEL and not named and self.channel_of(server):
-            # The relay checks these against a channel bound to this Crew: this
-            # server's own, so it can start before any event has come in.
-            body["channel"] = self.channel_of(server)
+            # A stale mapping must not keep a Bot with another bound channel offline.
+            channels = [c for c, s in sorted(self.claims.items()) if s == server]
         elif not named or any(
             not isinstance(c, str) or self.claims.get(c) != server for c in named
         ):
@@ -342,25 +360,47 @@ class BotRelay:
         ):
             # No content leaves for a workspace the gate has not passed.
             return web.json_response({"ok": False, "error": NOT_ADMITTED})
-        try:
-            if as_json:
-                r = await self._client().api_call(method, json=body)
-            else:
-                # Sent as it came: Slack reads some methods' arguments from a form only.
-                r = await self._client().api_call(method, data=body)
-        except SlackApiError as exc:
-            data = exc.response.data if isinstance(exc.response.data, dict) else {"ok": False}
-            if exc.response.status_code == 429:
-                after = str(exc.response.headers.get("Retry-After", "1"))
-                return web.json_response(data, status=429, headers={"Retry-After": after})
-            return web.json_response(data)
-        except Exception as exc:  # noqa: BLE001 - a relay error is a Slack error to the server
-            logger.warning("channel host: relayed %s failed: %s", method, type(exc).__name__)
-            return web.json_response({"ok": False, "error": "relay_call_failed"})
-        headers = {
-            k: str(v) for k, v in (r.headers or {}).items() if str(k).lower() == "x-oauth-scopes"
-        }
-        data = r.data if isinstance(r.data, dict) else {"ok": False}
+        for channel in channels:
+            if not named:
+                body = {**body, "channel": channel}
+            try:
+                if as_json:
+                    r = await self._client().api_call(method, json=body)
+                else:
+                    # Sent as it came: Slack reads some methods' arguments from a form only.
+                    r = await self._client().api_call(method, data=body)
+            except SlackApiError as exc:
+                r = exc.response
+                data = r.data if isinstance(r.data, dict) else {"ok": False}
+                if r.status_code == 429:
+                    after = str(r.headers.get("Retry-After", "1"))
+                    return web.json_response(
+                        {
+                            "ok": False,
+                            "error": data.get("error", "ratelimited"),
+                            "code": "ratelimited",
+                        },
+                        status=429,
+                        headers={"Retry-After": after},
+                    )
+            except Exception as exc:  # noqa: BLE001 - a relay error is a Slack error to the server
+                logger.warning("channel host: relayed %s failed: %s", method, type(exc).__name__)
+                error = "relay_call_failed"
+                # aiohttp's server timeouts are connection errors too; a timed-out
+                # post may already have landed, so leave those non-retryable.
+                if isinstance(exc, (ClientConnectionError, ConnectionError)) and not isinstance(
+                    exc, TimeoutError
+                ):
+                    error = "ConnectionResetError"
+                return web.json_response({"ok": False, "error": error})
+            headers = {
+                k: str(v)
+                for k, v in (r.headers or {}).items()
+                if str(k).lower() == "x-oauth-scopes"
+            }
+            data = r.data if isinstance(r.data, dict) else {"ok": False}
+            if data.get("ok"):
+                break
         return web.json_response(data, headers=headers)
 
     async def start(self) -> None:

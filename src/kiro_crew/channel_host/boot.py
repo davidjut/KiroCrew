@@ -202,6 +202,17 @@ async def start_channel_host(
                 s.policy_member,
             )
     host_denied = frozenset(s.name for s in specs if s not in allowed)
+    from kiro_crew.channel_host.slack_relay import relay_entry
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
+
+    if getattr(orch, "_slack_transport", "") == SLACK_TRANSPORT_RELAY and not relay_mode(orch):
+        skipped = [s.name for s in allowed if relay_entry(s)]
+        if skipped:
+            logger.warning(
+                "channel host: not starting %s: the relay's Slack is not running",
+                ", ".join(skipped),
+            )
+            allowed = [s for s in allowed if not relay_entry(s)]
     if not allowed:
         logger.info("channel host: on, but no server to run")
         return
@@ -212,7 +223,7 @@ async def start_channel_host(
     home = data_home()
     relay = None
     if relay_mode(orch):
-        from kiro_crew.channel_host.slack_relay import BotRelay, relay_entry, without_own_app
+        from kiro_crew.channel_host.slack_relay import BotRelay, without_own_app
 
         # Every Slack entry goes through the relay's shared app, never its own.
         allowed = [without_own_app(s) if relay_entry(s) else s for s in allowed]
