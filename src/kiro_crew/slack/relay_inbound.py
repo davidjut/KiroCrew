@@ -141,6 +141,13 @@ class SlackRelayDoor:
             # the event again). False: the workspace is refused.
             return 503 if workspace is None else 403
         bots = getattr(orch, "_bot_slack_relay", None)
+        if bots is None and not getattr(orch, "_bot_slack_settled", False):
+            from kiro_crew.channel_host.slack_relay import configured_claims
+
+            if channel in configured_claims(orch):
+                # The channel host has not built the Bots' relay yet: held, so the
+                # relay has Slack send it again, never answered by the built-in Slack.
+                return 503
         if bots is not None and bots.claimed(channel):
             # A channel a Bot's conversation list names is that Bot's, never the
             # built-in Slack's: journaled for its channel server before the answer.

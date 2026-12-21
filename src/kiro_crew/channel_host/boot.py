@@ -144,6 +144,19 @@ async def start_channel_host(
         lambda member, user_id, workspace, entry_owner: False
     ),
 ) -> None:
+    """:func:`_start_channel_host`, then mark the start done (``_bot_slack_settled``):
+    until then the relay's Slack door holds a channel a Bot's entry claims (503)."""
+    try:
+        await _start_channel_host(orch, permitted, is_owner)
+    finally:
+        orch._bot_slack_settled = True
+
+
+async def _start_channel_host(
+    orch: Any,
+    permitted: Callable[[str], bool],
+    is_owner: Callable[[str, str, str, str], bool],
+) -> None:
     """Start the host as a detached task on *orch*; a no-op when off or already running.
 
     *permitted* is the gateway's ``channels`` governance gate, asked with each
@@ -229,20 +242,22 @@ async def start_channel_host(
         allowed = [without_own_app(s) if relay_entry(s) else s for s in allowed]
         if any(relay_entry(s) for s in allowed):
 
-            async def admitted() -> bool | None:
+            async def admitted(channel: str) -> bool | None:
                 # The relay door's own workspace gate, run once before any content
                 # leaves; a Bot may be first to call, before any event came in.
                 door = getattr(orch, "_slack_relay_door", None)
-                return False if door is None else await door._workspace_validated()
+                if door is None:
+                    return False
+                if not door.last_channel:
+                    door.last_channel = channel
+                return await door._workspace_validated()
 
             # Off the loop: each journal is read back from disk.
             relay = await asyncio.to_thread(
                 BotRelay, allowed, home / STATE_DIRNAME, admitted=admitted
             )
             await relay.start()
-            # shortcut: a relayed event that lands between the relay door's start
-            # and this line goes to the built-in Slack; set this before that door
-            # opens if a Bot's channel must never be answered there.
+            # Until here the relay's Slack door holds a Bot's channel (503).
             orch._bot_slack_relay = relay
     host_grants = grant_facades(allowed, str(home))
 

@@ -126,20 +126,28 @@ own (`channel_host/slack_relay.py`; RFC
 - A channel is an entry's when one of its Bots lists it in `allow_conversations`; an empty
   list claims none, and a `D…` id is never claimed. The relay's Slack door
   (`slack/relay_inbound.py`) journals a claimed channel's envelope for that entry, fsynced
-  before its 2xx, instead of routing it to the built-in Slack. A failed append records
+  before its 2xx, instead of routing it to the built-in Slack. The door opens before the
+  channel host starts; until `start_channel_host` has returned, a channel the config's
+  entries claim (`slack_relay.configured_claims`) is answered 503, so the relay has Slack
+  send it again. A failed append records
   the previous file size; the next append first truncates back to it under the writer
   lock. A failed truncate keeps that size for another attempt; compaction waits until
   the failed append has been removed.
 - The door serves that journal as `events.poll`; the server's `relay_feed.RelayFeed` takes
   each envelope through Socket Mode's own conversion, workspace and key checks into the
   same `socket-journal.jsonl`. A row is live only when the gateway took it from the relay
-  in its current run.
+  in its current run. Each row records its channel; at startup, rows without a channel
+  or whose channel the entry does not claim are excluded, with the sequence number
+  still taken from all rows read. Compaction skips a rewrite that removes no rows;
+  a failed rewrite logs a warning and leaves the rows available to poll.
 - Any other call goes on through the built-in Slack's relay client (host token, the
   relay's method table) only when its `channel` or `channel_id` is a channel that entry
   claims. When `auth.test` or `users.info` names no channel, the door tries that entry's
   channels in sorted order until one answers `ok`, or returns the last answer.
   `auth.test`'s `x-oauth-scopes` header is passed back. Nothing but `auth.test` leaves
-  before the relay door's workspace gate has passed. A 429 returns immediately without
+  before the relay door's workspace gate has passed. Before any inbound event supplies
+  a probe channel, the gate uses the outbound call's claim-checked channel; a missing
+  relay door still refuses the call. A 429 returns immediately without
   trying another channel. A dropped connection returns the server's retryable
   `ConnectionResetError`; timeouts remain non-retryable `relay_call_failed` errors.
   The server's resend asks the posting policy again.

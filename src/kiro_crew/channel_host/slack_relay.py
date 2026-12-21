@@ -117,6 +117,21 @@ def claims(specs: list[ServerSpec]) -> dict[str, str]:
     return out
 
 
+def configured_claims(orch: Any) -> dict[str, str]:
+    """:func:`claims` from the config, for the start-up time before :class:`BotRelay`
+    exists: the relay's Slack door holds those channels (503) until it does."""
+    from kiro_crew.channel_host.settings import parse_servers
+    from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
+
+    cfg = getattr(getattr(orch, "_cfg", None), "channel_servers", None)
+    if cfg is None or getattr(orch, "_slack_transport", "") != SLACK_TRANSPORT_RELAY:
+        return {}
+    try:
+        return claims(parse_servers(cfg.servers))
+    except Exception:  # noqa: BLE001 - an entry the host cannot read claims nothing
+        return {}
+
+
 class RelayJournal:
     """One server's relayed envelopes, appended and fsynced before the relay is answered.
 
@@ -151,13 +166,14 @@ class RelayJournal:
                             "update_id": int(row["update_id"]),
                             "kind": str(row["kind"]),
                             "body": dict(row["body"]),
+                            "channel": str(row.get("channel") or ""),
                         }
                     )
                 except (ValueError, KeyError, TypeError):
                     continue  # a line cut mid-write: its event was never answered 2xx
         self.seq = max([0] + [r["update_id"] for r in self.rows])
 
-    def take(self, kind: str, body: dict[str, Any]) -> None:
+    def take(self, kind: str, body: dict[str, Any], channel: str) -> None:
         """Journal one envelope. Blocks (fsync); :class:`JournalFull` past the cap."""
         with self._lock:
             if self._rollback_size is not None:
@@ -165,7 +181,7 @@ class RelayJournal:
                 self._rollback_size = None
             if sum(1 for r in self.rows if r["update_id"] >= self._floor) >= MAX_PENDING:
                 raise JournalFull(f"{self.path.name} holds {MAX_PENDING} rows not taken")
-            row = {"update_id": self.seq + 1, "kind": kind, "body": body}
+            row = {"update_id": self.seq + 1, "kind": kind, "body": body, "channel": channel}
             self.path.parent.mkdir(parents=True, exist_ok=True)
             flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
             # Not followed through a link: an agent can plant one in the data home.
@@ -218,12 +234,20 @@ class RelayJournal:
             if len(self.rows) <= COMPACT_AT or self._rollback_size is not None:
                 return
             kept = [r for r in self.rows if r["update_id"] >= offset] or self.rows[-1:]
-            atomic_write(
-                self.path,
-                "".join(json.dumps(r) + "\n" for r in kept),
-                fsync=True,
-                restrict_to_owner=True,
-            )
+            if kept == self.rows:
+                return
+            try:
+                atomic_write(
+                    self.path,
+                    "".join(json.dumps(r) + "\n" for r in kept),
+                    fsync=True,
+                    restrict_to_owner=True,
+                )
+            except OSError as exc:
+                logger.warning(
+                    "channel host: relay journal compaction failed: %s", type(exc).__name__
+                )
+                return
             self.rows = kept
             self._live = {i for i in self._live if i >= offset}
 
@@ -248,7 +272,7 @@ class BotRelay:
         specs: list[ServerSpec],
         state_root: Path,
         client: Callable[[], Any] | None = None,
-        admitted: Callable[[], Awaitable[bool | None]] | None = None,
+        admitted: Callable[[str], Awaitable[bool | None]] | None = None,
     ) -> None:
         """*admitted* runs the relayed workspace's gate (the Slack door's own) and says
         whether it passed; None while it could not run yet."""
@@ -259,6 +283,9 @@ class BotRelay:
         self.journals = {
             name: RelayJournal(state_root / "relay" / f"{name}.jsonl") for name in names
         }
+        for name, journal in self.journals.items():
+            # Keep the sequence from every disk row, even ones this server cannot read.
+            journal.rows = [r for r in journal.rows if self.claims.get(r["channel"]) == name]
         self._make_client = client or _relay_client
         self._web: Any = None
         self._runner: Any = None
@@ -287,7 +314,7 @@ class BotRelay:
         many untaken: the caller asks the relay to have Slack send it again.
         """
         journal = self.journals[self.claims[channel]]
-        await asyncio.to_thread(journal.take, kind, body)
+        await asyncio.to_thread(journal.take, kind, body, channel)
         journal.wake()
 
     def _client(self) -> Any:
@@ -356,7 +383,7 @@ class BotRelay:
         if (
             method != "auth.test"
             and self._admitted is not None
-            and await self._admitted() is not True
+            and await self._admitted(str(named[0] if named else channels[0])) is not True
         ):
             # No content leaves for a workspace the gate has not passed.
             return web.json_response({"ok": False, "error": NOT_ADMITTED})
